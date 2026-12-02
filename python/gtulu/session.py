@@ -1,0 +1,638 @@
+from __future__ import annotations
+
+import copy
+import json
+import threading
+from pathlib import Path
+
+import gtulu as g
+from gtulu.config import KNOWLEDGE_DB_PATH, VALUE_MODEL_PATH, KnowledgeCache, make_objective
+from gtulu.parser import parse_action_code, state_to_dict
+
+
+def _res_to_ranked(res: g.SearchResult) -> list[dict]:
+    return [
+        {
+            "action": ae.action.to_string(),
+            "score": ae.eval.score,
+            "total_dmg": ae.eval.total_dmg,
+            "turn_dmg": ae.eval.turn_dmg,
+            "turn_hits": ae.eval.turn_hits,
+            "total_hits": ae.eval.total_hits,
+            "prob_15_hits": ae.eval.prob_15_hits,
+            "prob_12plus_hits": ae.eval.prob_12plus_hits,
+            "end_em": ae.eval.end_em,
+            "shield": ae.eval.shield,
+            "atk_red": ae.eval.atk_red,
+        }
+        for ae in res.ranked_actions
+    ]
+
+
+class CombatSession:
+    def __init__(self, db_path: Path = KNOWLEDGE_DB_PATH, model_path: Path = VALUE_MODEL_PATH):
+        self.lock = threading.Lock()
+        self.model_path = Path(model_path)
+        self.cache = KnowledgeCache(db_path)
+        self.vn = g.ValueNetEvaluator()
+        self.model_loaded = self.model_path.exists() and self.vn.load_binary(str(self.model_path))
+        self.solver = g.ExpectimaxSolver()
+        if self.model_loaded:
+            self.solver.set_value_net(self.vn)
+
+        self.cancel_token = g.CancelToken()
+        self.searching = False
+        self._search_gen = 0
+        self._search_thread: threading.Thread | None = None
+        self.last_analysis: dict | None = None
+
+        self.cfg = g.Config()
+        self.mode = "dmg"
+        self.horizon_turns = 6
+        self.custom_weights: dict = {}
+        self.time_limit_ms = 2500
+        self.process_priority = "below_normal"
+
+        self.state = g.create_initial_state(self.cfg)
+        self.phase = "awaiting_turn_draw"
+        self.pending_meta: dict = {}
+
+        self.total_dmg = 0.0
+        self.total_hits = 0
+        self.total_shield = 0.0
+        self.total_atk_red = 0.0
+        self.forbidden_count = 0
+        self.turn_dmg = 0.0
+        self.turn_log: list[dict] = []
+        self._undo_stack: list[dict] = []
+
+    def stop_background_search(self) -> None:
+        with self.lock:
+            self._search_gen += 1
+            self.cancel_token.cancel()
+            th = self._search_thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=1.0)
+        with self.lock:
+            self.searching = False
+
+    def reload_model(self) -> bool:
+        self.stop_background_search()
+        with self.lock:
+            fresh = g.ValueNetEvaluator()
+            ok = self.model_path.exists() and fresh.load_binary(str(self.model_path))
+            if ok:
+                self.vn = fresh
+                self.solver.set_value_net(self.vn)
+                self.model_loaded = True
+            else:
+                self.solver.set_value_net(None)
+                self.model_loaded = False
+            self.last_analysis = None
+            return self.model_loaded
+
+    def analytics_summary(self) -> dict:
+        return self.cache.get_analytics_summary(self.model_path)
+
+    def run_quick_benchmark(self, num_games: int = 16) -> dict:
+        from gtulu.offline_trainer import run_benchmark_snapshot
+        with self.lock:
+            summary = self.cache.get_analytics_summary(self.model_path)
+            next_r = max(1, int(summary["counts"]["max_round"]))
+            ev = self.vn if self.model_loaded else None
+            pri = self.process_priority
+        res = run_benchmark_snapshot(
+            cache=self.cache,
+            vn=ev,
+            round_num=next_r,
+            num_games=num_games,
+            threads=1,
+            priority=pri,
+            include_baselines=True,
+            seed=2026 + next_r,
+        )
+        return {"benchmarks": res}
+
+    def _push_undo(self) -> None:
+        self._undo_stack.append({
+            "state": self.state.copy(),
+            "phase": self.phase,
+            "pending_meta": copy.deepcopy(self.pending_meta),
+            "total_dmg": self.total_dmg,
+            "total_hits": self.total_hits,
+            "total_shield": self.total_shield,
+            "total_atk_red": self.total_atk_red,
+            "forbidden_count": self.forbidden_count,
+            "turn_dmg": self.turn_dmg,
+            "turn_log": copy.deepcopy(self.turn_log),
+            "last_analysis": copy.deepcopy(self.last_analysis),
+        })
+
+    def undo(self) -> bool:
+        self.stop_background_search()
+        with self.lock:
+            if not self._undo_stack:
+                return False
+            snap = self._undo_stack.pop()
+            self.state = snap["state"]
+            self.phase = snap["phase"]
+            self.pending_meta = snap["pending_meta"]
+            self.total_dmg = snap["total_dmg"]
+            self.total_hits = snap["total_hits"]
+            self.total_shield = snap["total_shield"]
+            self.total_atk_red = snap["total_atk_red"]
+            self.forbidden_count = snap["forbidden_count"]
+            self.turn_dmg = snap["turn_dmg"]
+            self.turn_log = snap["turn_log"]
+            self.last_analysis = snap["last_analysis"]
+            return True
+
+    def new_combat(
+        self,
+        initial_em: int = 20,
+        has_mirror: bool | None = None,
+        has_e2: bool = False,
+        base_tentacle_dmg: float = 0.0,
+        tentacle_dmg_bonus_pct: float = 0.0,
+        atk: float = 194.0,
+        def_stat: float = 108.0,
+        mode: str = "dmg",
+        horizon_turns: int = 6,
+        custom_weights: dict | None = None,
+        time_limit_ms: int = 2500,
+    ) -> None:
+        self.stop_background_search()
+        with self.lock:
+            self.cfg = g.Config()
+            self.cfg.initial_etched_memory = int(initial_em)
+            self.cfg.has_mirror = (initial_em > 50) if has_mirror is None else bool(has_mirror or initial_em > 50)
+            self.cfg.has_e2 = bool(has_e2)
+            self.cfg.init_base_tentacle_dmg = float(base_tentacle_dmg)
+            self.cfg.tentacle_dmg_bonus_pct = float(tentacle_dmg_bonus_pct)
+            self.cfg.atk = float(atk)
+            self.cfg.def_stat = float(def_stat)
+
+            self.mode = mode
+            self.horizon_turns = max(1, min(6, int(horizon_turns)))
+            self.custom_weights = custom_weights or {}
+            self.time_limit_ms = int(time_limit_ms)
+
+            self.state = g.create_initial_state(self.cfg)
+            self.phase = "awaiting_turn_draw"
+            self.pending_meta = {}
+            self.total_dmg = 0.0
+            self.total_hits = 0
+            self.total_shield = 0.0
+            self.total_atk_red = 0.0
+            self.forbidden_count = 0
+            self.turn_dmg = 0.0
+            self.turn_log = []
+            self.last_analysis = None
+            self._undo_stack.clear()
+
+    def current_objective(self) -> g.ObjectiveSpec:
+        return make_objective(self.mode, self.custom_weights, horizon_turns=self.horizon_turns)
+
+    def submit_turn_draw(self, card_codes: list[str], r0_code: str, r1_code: str) -> None:
+        self.stop_background_search()
+        with self.lock:
+            if self.phase != "awaiting_turn_draw":
+                raise RuntimeError(f"Cannot submit turn draw in phase={self.phase}")
+            if len(card_codes) != 4:
+                raise ValueError("Turn start requires exactly 4 Asterisms")
+            cards = [g.str_to_card(c) for c in card_codes]
+            r0 = g.str_to_rune(r0_code)
+            r1 = g.str_to_rune(r1_code)
+            self._push_undo()
+            self.turn_dmg = 0.0
+            g.start_turn_manual(self.state, cards, r0, r1)
+            self.phase = "ready"
+            self.last_analysis = None
+
+    def play_action(self, action_str: str) -> dict:
+        self.stop_background_search()
+        with self.lock:
+            if self.phase != "ready":
+                raise RuntimeError(f"Cannot play action in phase={self.phase}")
+            atype, param = parse_action_code(action_str)
+            self._push_undo()
+            self.last_analysis = None
+
+            if atype == g.ActionType.PlayAsterism:
+                cur_t = int(self.state.turn)
+                sr = g.play_asterism(self.state, self.cfg, param)
+                self.total_dmg += sr.total_dmg()
+                self.turn_dmg += sr.total_dmg()
+                self.total_shield += sr.shield_gained
+                self.total_atk_red += sr.enemy_atk_red
+                self.total_hits += int(sr.stars_surge_hits)
+                if sr.is_forbidden:
+                    self.forbidden_count += 1
+                self.turn_log.append({
+                    "turn": cur_t,
+                    "event": f"PLAY {g.card_to_str(param)}",
+                    "dmg": round(sr.total_dmg(), 2),
+                    "hits": int(sr.stars_surge_hits),
+                    "forbidden": bool(sr.is_forbidden),
+                })
+                if sr.turn_ended:
+                    self.phase = "finished" if self.state.turn > self.horizon_turns else "awaiting_turn_draw"
+                return {"turn_ended": sr.turn_ended, "hits": int(sr.stars_surge_hits), "dmg": sr.total_dmg(), "phase": self.phase}
+
+            tier = 0 if atype == g.ActionType.PlayRune0 else 5
+            rune = g.Rune(param)
+            g.pay_rune(self.state, rune, tier)
+            self.turn_log.append({
+                "turn": int(self.state.turn),
+                "event": f"RUNE {g.rune_to_str(rune)}" + ("(0)" if tier == 0 else ""),
+                "dmg": 0.0,
+                "hits": 0,
+            })
+
+            if rune == g.Rune.Gleam:
+                g.apply_gleam(self.state)
+                self.phase = "ready"
+            elif rune == g.Rune.Dim:
+                g.apply_dim(self.state)
+                self.phase = "ready"
+            elif rune == g.Rune.Herald:
+                self.phase = "awaiting_herald"
+                self.pending_meta = {"options": [], "ranked": []}
+            elif rune == g.Rune.Beckon:
+                self.phase = "awaiting_beckon"
+            elif rune == g.Rune.Expand:
+                self.phase = "awaiting_expand"
+            elif rune == g.Rune.Alter:
+                self.phase = "awaiting_alter"
+                hand_list = []
+                for cid in range(15):
+                    for _ in range(self.state.hand_ast[cid]):
+                        hand_list.append(g.card_to_str(cid))
+                self.pending_meta = {"source_cards": hand_list}
+            elif rune == g.Rune.Recast:
+                aftershock = g.clear_for_recast_before_refill(self.state)
+                self.phase = "awaiting_recast"
+                self.pending_meta = {"aftershock_em": int(aftershock)}
+            return {"phase": self.phase}
+
+    def rank_herald_options(self, opt_codes: list[str]) -> list[dict]:
+        self.stop_background_search()
+        if len(opt_codes) != 3 or len(set(opt_codes)) != 3:
+            raise ValueError("Herald requires 3 distinct Rune codes")
+        runes = [g.str_to_rune(c) for c in opt_codes]
+        with self.lock:
+            if self.phase != "awaiting_herald":
+                raise RuntimeError("Not awaiting Herald")
+            s_copy = self.state.copy()
+            cfg_copy = self.cfg
+            obj = self.current_objective()
+            opts = g.SearchOptions()
+            opts.time_limit_ms = min(self.time_limit_ms, 1500)
+            opts.process_priority = self.process_priority
+
+        self.cancel_token.reset()
+        ranked = self.solver.rank_herald_choices(s_copy, runes, cfg_copy, obj, opts, self.cancel_token)
+        out = [
+            {
+                "rune": g.rune_to_str(g.Rune(ae.action.param)),
+                "score": ae.eval.score,
+                "total_dmg": ae.eval.total_dmg,
+                "turn_hits": ae.eval.turn_hits,
+                "prob_15_hits": ae.eval.prob_15_hits,
+            }
+            for ae in ranked
+        ]
+        with self.lock:
+            self.pending_meta = {"options": [g.rune_to_str(r) for r in runes], "ranked": out}
+        return out
+
+    def resolve_herald(self, chosen_code: str) -> None:
+        self.stop_background_search()
+        r = g.str_to_rune(chosen_code)
+        with self.lock:
+            if self.phase != "awaiting_herald":
+                raise RuntimeError("Not awaiting Herald")
+            self._push_undo()
+            g.apply_herald_choice(self.state, r)
+            self.turn_log.append({"turn": int(self.state.turn), "event": f"HERALD PICK -> {g.rune_to_str(r)}(0)", "dmg": 0.0, "hits": 0})
+            self.phase = "ready"
+            self.pending_meta = {}
+            self.last_analysis = None
+
+    def resolve_beckon(self, card_codes: list[str]) -> None:
+        self.stop_background_search()
+        if len(card_codes) != 2:
+            raise ValueError("Beckon draws 2 Asterisms")
+        cards = [g.str_to_card(c) for c in card_codes]
+        with self.lock:
+            if self.phase != "awaiting_beckon":
+                raise RuntimeError("Not awaiting Beckon")
+            self._push_undo()
+            g.apply_manual_draw(self.state, cards)
+            self.phase = "ready"
+            self.pending_meta = {}
+            self.last_analysis = None
+
+    def resolve_expand(self, rune_codes: list[str]) -> None:
+        self.stop_background_search()
+        if len(rune_codes) != 3 or len(set(rune_codes)) != 3:
+            raise ValueError("Expand requires 3 distinct Runes")
+        runes = [g.str_to_rune(r) for r in rune_codes]
+        with self.lock:
+            if self.phase != "awaiting_expand":
+                raise RuntimeError("Not awaiting Expand")
+            self._push_undo()
+            g.apply_expand_manual(self.state, runes)
+            self.phase = "ready"
+            self.pending_meta = {}
+            self.last_analysis = None
+
+    def resolve_alter(self, new_card_codes: list[str]) -> None:
+        self.stop_background_search()
+        hist = [0] * 15
+        for c in new_card_codes:
+            hist[g.str_to_card(c)] += 1
+        with self.lock:
+            if self.phase != "awaiting_alter":
+                raise RuntimeError("Not awaiting Alter")
+            self._push_undo()
+            g.apply_alter_manual(self.state, hist)
+            self.phase = "ready"
+            self.pending_meta = {}
+            self.last_analysis = None
+
+    def resolve_recast(self, card_codes: list[str], r0_code: str, r1_code: str) -> None:
+        self.stop_background_search()
+        if len(card_codes) != 4:
+            raise ValueError("Recast draws 4 Asterisms")
+        if r0_code.upper() == r1_code.upper():
+            raise ValueError("Recast generates 2 distinct Runes")
+        cards = [g.str_to_card(c) for c in card_codes]
+        r0 = g.str_to_rune(r0_code)
+        r1 = g.str_to_rune(r1_code)
+        with self.lock:
+            if self.phase != "awaiting_recast":
+                raise RuntimeError("Not awaiting Recast")
+            self._push_undo()
+            g.apply_recast_manual(self.state, cards, r0, r1)
+            self.phase = "ready"
+            self.pending_meta = {}
+            self.last_analysis = None
+
+    def start_background_analysis(self, time_limit_ms: int | None = None, bypass_cache: bool = False) -> dict:
+        self.stop_background_search()
+        with self.lock:
+            if self.phase != "ready":
+                raise RuntimeError(f"Analyze requires phase=ready (current={self.phase})")
+            self._search_gen += 1
+            gen = self._search_gen
+            s_copy = self.state.copy()
+            cfg_copy = self.cfg
+            obj = self.current_objective()
+            t_ms = int(time_limit_ms if time_limit_ms is not None else self.time_limit_ms)
+            self.searching = True
+            self.cancel_token.reset()
+
+        cached = None if bypass_cache else self.cache.lookup(s_copy, cfg_copy, obj)
+        if cached is not None:
+            cached["continuing"] = True
+            with self.lock:
+                if gen == self._search_gen:
+                    self.last_analysis = cached
+
+        def _worker() -> None:
+            try:
+                if cached is None and t_ms > 250:
+                    fast_opts = g.SearchOptions()
+                    fast_opts.time_limit_ms = 120
+                    fast_opts.max_pass = 1
+                    fast_opts.recast_root_samples = 16
+                    fast_opts.process_priority = self.process_priority
+                    r_fast = self.solver.analyze(s_copy, cfg_copy, obj, fast_opts, self.cancel_token)
+                    with self.lock:
+                        if gen != self._search_gen:
+                            return
+                        if r_fast.ranked_actions:
+                            self.last_analysis = {
+                                "source": "live_scout",
+                                "completed_pass": r_fast.completed_pass,
+                                "exact_turn_solved": r_fast.exact_turn_solved,
+                                "cancelled": r_fast.cancelled,
+                                "nodes_visited": r_fast.nodes_visited,
+                                "tt_hits": r_fast.tt_hits,
+                                "elapsed_ms": round(r_fast.elapsed_ms, 1),
+                                "continuing": not r_fast.exact_turn_solved,
+                                "ranked": _res_to_ranked(r_fast),
+                            }
+                    if r_fast.exact_turn_solved or r_fast.cancelled:
+                        return
+
+                deep_opts = g.SearchOptions()
+                deep_opts.time_limit_ms = t_ms
+                deep_opts.max_pass = 3
+                deep_opts.recast_root_samples = 128 if t_ms >= 5000 else (64 if t_ms >= 1500 else 32)
+                deep_opts.process_priority = self.process_priority
+
+                r_deep = self.solver.analyze(s_copy, cfg_copy, obj, deep_opts, self.cancel_token)
+                with self.lock:
+                    if gen != self._search_gen:
+                        return
+                    if r_deep.ranked_actions:
+                        self.last_analysis = {
+                            "source": "book_refined" if cached is not None else "live_search",
+                            "completed_pass": r_deep.completed_pass,
+                            "exact_turn_solved": r_deep.exact_turn_solved,
+                            "cancelled": r_deep.cancelled,
+                            "nodes_visited": r_deep.nodes_visited,
+                            "tt_hits": r_deep.tt_hits,
+                            "elapsed_ms": round(r_deep.elapsed_ms, 1),
+                            "continuing": False,
+                            "ranked": _res_to_ranked(r_deep),
+                        }
+                if not r_deep.cancelled:
+                    self.cache.store(s_copy, cfg_copy, obj, r_deep)
+            finally:
+                with self.lock:
+                    if gen == self._search_gen:
+                        self.searching = False
+
+        th = threading.Thread(target=_worker, daemon=True)
+        with self.lock:
+            self._search_thread = th
+        th.start()
+        return self.snapshot_dict()
+
+    def analyze_current(self, time_limit_ms: int | None = None, bypass_cache: bool = False) -> dict:
+        self.stop_background_search()
+        with self.lock:
+            if self.phase != "ready":
+                raise RuntimeError(f"Analyze requires phase=ready (current={self.phase})")
+            s_copy = self.state.copy()
+            cfg_copy = self.cfg
+            obj = self.current_objective()
+            t_ms = int(time_limit_ms if time_limit_ms is not None else self.time_limit_ms)
+            self.searching = True
+
+        try:
+            if not bypass_cache:
+                cached = self.cache.lookup(s_copy, cfg_copy, obj)
+                if cached is not None and t_ms <= self.time_limit_ms:
+                    with self.lock:
+                        self.last_analysis = cached
+                    return cached
+
+            opts = g.SearchOptions()
+            opts.time_limit_ms = t_ms
+            opts.max_pass = 3
+            opts.recast_root_samples = 64 if t_ms >= 1500 else 32
+            opts.process_priority = self.process_priority
+
+            self.cancel_token.reset()
+            res = self.solver.analyze(s_copy, cfg_copy, obj, opts, self.cancel_token)
+            payload = {
+                "source": "live_search",
+                "completed_pass": res.completed_pass,
+                "exact_turn_solved": res.exact_turn_solved,
+                "cancelled": res.cancelled,
+                "nodes_visited": res.nodes_visited,
+                "tt_hits": res.tt_hits,
+                "elapsed_ms": round(res.elapsed_ms, 1),
+                "continuing": False,
+                "ranked": _res_to_ranked(res),
+            }
+            if not res.cancelled:
+                self.cache.store(s_copy, cfg_copy, obj, res)
+            with self.lock:
+                self.last_analysis = payload
+            return payload
+        finally:
+            with self.lock:
+                self.searching = False
+
+    def cancel_search(self) -> None:
+        self.cancel_token.cancel()
+
+    def export_json(self) -> str:
+        with self.lock:
+            s = self.state
+            return json.dumps({
+                "cfg": {
+                    "atk": self.cfg.atk,
+                    "def_stat": self.cfg.def_stat,
+                    "init_base_tentacle_dmg": self.cfg.init_base_tentacle_dmg,
+                    "tentacle_dmg_bonus_pct": self.cfg.tentacle_dmg_bonus_pct,
+                    "initial_etched_memory": self.cfg.initial_etched_memory,
+                    "has_mirror": self.cfg.has_mirror,
+                    "has_e2": self.cfg.has_e2,
+                },
+                "mode": self.mode,
+                "horizon_turns": self.horizon_turns,
+                "custom_weights": self.custom_weights,
+                "time_limit_ms": self.time_limit_ms,
+                "phase": self.phase,
+                "pending_meta": self.pending_meta,
+                "state": {
+                    "turn": int(s.turn),
+                    "etched_memory": int(s.etched_memory),
+                    "max_etched_memory": int(s.max_etched_memory),
+                    "asterisms_played_this_turn": int(s.asterisms_played_this_turn),
+                    "has_e2": bool(s.has_e2),
+                    "e2_used_this_turn": bool(s.e2_used_this_turn),
+                    "stars_surge_stacks": int(s.stars_surge_stacks),
+                    "tentacle_pips": int(s.tentacle_pips),
+                    "draw_hist": list(s.draw_hist),
+                    "discard_hist": list(s.discard_hist),
+                    "hand_ast": list(s.hand_ast),
+                    "hand_rune_5": list(s.hand_rune_5),
+                    "hand_rune_0": list(s.hand_rune_0),
+                    "orbit_len": int(s.orbit_len),
+                    "orbit_cards": list(s.orbit_cards),
+                },
+                "totals": {
+                    "total_dmg": self.total_dmg,
+                    "total_hits": self.total_hits,
+                    "total_shield": self.total_shield,
+                    "total_atk_red": self.total_atk_red,
+                    "forbidden_count": self.forbidden_count,
+                    "turn_dmg": self.turn_dmg,
+                    "turn_log": self.turn_log,
+                },
+            }, indent=2)
+
+    def import_json(self, raw_json: str) -> None:
+        self.stop_background_search()
+        data = json.loads(raw_json)
+        with self.lock:
+            c = data["cfg"]
+            self.cfg = g.Config()
+            for k, v in c.items():
+                setattr(self.cfg, k, v)
+            self.mode = data.get("mode", "dmg")
+            self.horizon_turns = int(data.get("horizon_turns", 6))
+            self.custom_weights = data.get("custom_weights", {})
+            self.time_limit_ms = int(data.get("time_limit_ms", 2500))
+            self.phase = data["phase"]
+            self.pending_meta = data.get("pending_meta", {})
+
+            sd = data["state"]
+            s = g.GameState()
+            s.turn = sd["turn"]
+            s.etched_memory = sd["etched_memory"]
+            s.max_etched_memory = sd["max_etched_memory"]
+            s.asterisms_played_this_turn = sd["asterisms_played_this_turn"]
+            s.has_e2 = sd["has_e2"]
+            s.e2_used_this_turn = sd["e2_used_this_turn"]
+            s.stars_surge_stacks = sd["stars_surge_stacks"]
+            s.tentacle_pips = sd["tentacle_pips"]
+            s.draw_hist = sd["draw_hist"]
+            s.discard_hist = sd["discard_hist"]
+            s.hand_ast = sd["hand_ast"]
+            s.hand_rune_5 = sd["hand_rune_5"]
+            s.hand_rune_0 = sd["hand_rune_0"]
+            s.orbit_len = sd["orbit_len"]
+            s.orbit_cards = sd["orbit_cards"]
+            self.state = s
+
+            tot = data["totals"]
+            self.total_dmg = tot["total_dmg"]
+            self.total_hits = tot["total_hits"]
+            self.total_shield = tot["total_shield"]
+            self.total_atk_red = tot["total_atk_red"]
+            self.forbidden_count = tot["forbidden_count"]
+            self.turn_dmg = tot["turn_dmg"]
+            self.turn_log = tot["turn_log"]
+            self.last_analysis = None
+            self._undo_stack.clear()
+
+    def snapshot_dict(self) -> dict:
+        with self.lock:
+            return {
+                "phase": self.phase,
+                "pending_meta": self.pending_meta,
+                "mode": self.mode,
+                "horizon_turns": int(self.horizon_turns),
+                "time_limit_ms": self.time_limit_ms,
+                "model_loaded": self.model_loaded,
+                "searching": self.searching,
+                "can_undo": len(self._undo_stack) > 0,
+                "cfg": {
+                    "atk": self.cfg.atk,
+                    "def_stat": self.cfg.def_stat,
+                    "init_base_tentacle_dmg": self.cfg.init_base_tentacle_dmg,
+                    "tentacle_dmg_bonus_pct": self.cfg.tentacle_dmg_bonus_pct,
+                    "initial_etched_memory": int(self.cfg.initial_etched_memory),
+                    "has_mirror": bool(self.cfg.has_mirror),
+                    "has_e2": bool(self.cfg.has_e2),
+                },
+                "state": state_to_dict(self.state, self.cfg),
+                "totals": {
+                    "total_dmg": round(self.total_dmg, 2),
+                    "turn_dmg": round(self.turn_dmg, 2),
+                    "total_hits": int(self.total_hits),
+                    "forbidden_count": int(self.forbidden_count),
+                    "total_shield": round(self.total_shield, 2),
+                    "total_atk_red": round(self.total_atk_red, 2),
+                },
+                "turn_log": self.turn_log[-25:],
+                "analysis": self.last_analysis,
+            }

@@ -1,0 +1,26 @@
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+*.pyd
+*.so
+*.dll
+__pycache__/
+.pytest_cache/
+.idea/
+.vscode/
+
+# User-generated runtime data & private personal artwork
+data/*.db*
+data/*.bin
+data/*.npz
+data/presets.json
+data/train_control.json
+data/train_status.json
+
+assets/backgrounds/*.png
+assets/icons/*.png
+assets/icons/*.svg
+assets/icons/*.webp
+assets/icons/*.ico

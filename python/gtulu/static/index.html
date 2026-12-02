@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>GTulu-Stockfish</title>
+<link id="faviconLink" rel="icon" href="data:," />
+<link rel="stylesheet" href="/static/css/app.css" />
+</head>
+<body>
+<div id="bgA" class="bg-layer"></div>
+<div id="bgB" class="bg-layer"></div>
+<div class="bg-scrim"></div>
+
+<header id="workspaceBar">
+  <div class="row">
+    <button onclick="switchView('hub')"><span data-icon="back">←</span> Main Menu</button>
+    <span class="brand" id="workspaceTitle">Live Advisor</span>
+    <span id="modelBadge" class="badge">Loading...</span>
+    <span id="trainHeaderBadge" class="badge live" style="display:none">Training Running</span>
+  </div>
+  <div class="row">
+    <button id="bgNextBtn" onclick="nextBackground(true)" style="display:none"><span data-icon="wallpaper">🖼</span> Random Wallpaper</button>
+    <button onclick="reloadModel()"><span data-icon="reload">↻</span> Reload Model</button>
+  </div>
+</header>
+
+<!-- ==================== MASTER TITLE SCREEN ==================== -->
+<section id="viewHub">
+  <div class="top-meta-center">
+    <a href="#disclaimer" class="top-disclaimer-link" onclick="openDocViewer('README.md'); return false;">Disclaimer &amp; Scope</a>
+  </div>
+  <div class="title-block">
+    <h1 class="title-main"><span data-icon="app_logo"></span> GTULU — GODKING <span data-icon="app_logo"></span></h1>
+    <div class="title-sub">Die Gracia ✦ Stars Surge</div>
+  </div>
+
+  <div class="menu-stack">
+    <button class="mc-btn mc-hero" onclick="switchView('live')">
+      <span class="mc-left"><span data-icon="menu_live">▶</span> Live Play Advisor</span>
+      <span class="mc-hint">1–6T Solver</span>
+    </button>
+    <button class="mc-btn" onclick="switchView('train')">
+      <span class="mc-left"><span data-icon="menu_train">⚙</span> Offline Training &amp; Replay</span>
+      <span class="mc-hint">Overnight RL</span>
+    </button>
+    <div class="mc-row-split">
+      <button class="mc-btn" onclick="switchView('ana')"><span data-icon="menu_ana">📊</span> Visual Analyzer</button>
+      <button class="mc-btn" onclick="switchView('db')"><span data-icon="menu_db">🗄</span> DB Management</button>
+    </div>
+  </div>
+
+  <div class="hub-quick-loadout" id="hubPresets"></div>
+
+  <div class="bottom-meta">
+    <div class="meta-left">
+      <span id="metaLeft">GTulu-Stockfish</span>
+      <span class="bg-mini-ctl" id="bgTimerWrap" style="display:none">
+        <select id="bgTimerSelect" onchange="setBgTimer(this.value)" title="Background rotation interval">
+          <option value="15">BG: 15s</option>
+          <option value="30">BG: 30s</option>
+          <option value="45" selected>BG: 45s</option>
+          <option value="120">BG: 2m</option>
+          <option value="300">BG: 5m</option>
+          <option value="0">BG: Manual</option>
+        </select>
+        <span class="clickable" onclick="nextBackground(true)"><span data-icon="wallpaper">🖼</span></span>
+      </span>
+    </div>
+
+    <div class="meta-mid">
+      <span class="clickable" id="metaMid" onclick="toggleSpoiler(event)">v0.2.0 • Build ... • ▸ Changelog</span>
+      <div id="changelogSpoiler" class="spoiler-pop">
+        <h4 id="spoilerTitle">Latest Changes</h4>
+        <ul id="spoilerList"></ul>
+        <div class="row" style="justify-content:space-between">
+          <button class="btn-primary" onclick="switchView('changelog')"><span data-icon="changelog">📜</span> Open Full Changelog →</button>
+          <button onclick="closeSpoiler()">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="meta-right">
+      <span class="clickable" id="metaRight" onclick="switchView('db')">Loading DB...</span>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== WORKSPACES ==================== -->
+<div class="container">
+<section id="viewLive" class="grid" style="display:none">
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <h3 style="margin:0">Combat Setup</h3>
+      <div class="row">
+        <select id="presetSelect" onchange="applySelectedPreset()" style="max-width:165px"></select>
+        <button onclick="saveCurrentAsPreset()"><span data-icon="save">💾</span> Save</button>
+      </div>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <label>Initial EM <input id="cfgEm" type="number" min="0" max="65" value="25" /></label>
+      <label>Base Tent <input id="cfgTent" type="number" step="1" value="0" /></label>
+      <label>Tent % <input id="cfgTentPct" type="number" step="5" value="0" /></label>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <label>ATK <input id="cfgAtk" type="number" value="194" /></label>
+      <label>DEF <input id="cfgDef" type="number" value="108" /></label>
+      <label>Horizon
+        <select id="cfgHorizon">
+          <option value="1">1 Turn</option><option value="2">2 Turns</option><option value="3">3 Turns</option>
+          <option value="4">4 Turns</option><option value="5">5 Turns</option><option value="6" selected>6 Turns</option>
+        </select>
+      </label>
+      <label>Objective
+        <select id="cfgMode">
+          <option value="dmg">Max DMG</option><option value="hits">Max Hits</option><option value="balanced">Balanced</option>
+        </select>
+      </label>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <label style="flex-direction:row;align-items:center;gap:5px"><input id="cfgE2" type="checkbox" style="width:auto" checked /> E2</label>
+      <label style="flex-direction:row;align-items:center;gap:5px"><input id="cfgMirror" type="checkbox" style="width:auto" /> Mirror (65)</label>
+      <label>Think (ms) <input id="cfgMs" type="number" min="100" step="500" value="2500" /></label>
+    </div>
+    <button class="btn-primary" style="width:100%" onclick="startNewCombat()">Start New Combat</button>
+
+    <div class="row" style="justify-content:space-between;margin-top:14px">
+      <h3 style="margin:0">Draw Pile (<span id="drawCount">45</span>) | Disc (<span id="discCount">0</span>)</h3>
+      <span id="reshuffleBadge" class="badge warn" style="display:none">Reshuffle Next!</span>
+    </div>
+    <div class="set-bar"><div id="barA" class="set-bar-A"></div><div id="barS" class="set-bar-S"></div><div id="barP" class="set-bar-P"></div></div>
+    <div id="setLegend" class="set-legend"></div>
+    <div id="brilPills" class="bril-pills"></div>
+    <div id="deckGrid" class="tracker-grid"></div>
+
+    <h3 style="margin-top:14px">Combat Log</h3>
+    <div id="combatLog" class="log"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <span id="phaseBadge" class="badge">...</span>
+      <div class="row">
+        <button onclick="undoAction()" id="undoBtn"><span data-icon="undo">↩</span> Undo</button>
+        <button onclick="exportSave()"><span data-icon="save">💾</span> Save JSON</button>
+        <button onclick="document.getElementById('loadFile').click()"><span data-icon="load">📂</span> Load JSON</button>
+        <input type="file" id="loadFile" style="display:none" onchange="importSave(this.files[0])" />
+      </div>
+    </div>
+    <div class="stat-bar">
+      <div class="stat-box"><div class="k"><span data-icon="stat_turn">⏳</span> Turn</div><div class="v" id="stTurn">1 / 6</div></div>
+      <div class="stat-box"><div class="k"><span data-icon="stat_em">💠</span> Etched Memory</div><div class="v" id="stEm">25 / 50</div></div>
+      <div class="stat-box"><div class="k"><span data-icon="stat_e2">⚡</span> E2 Status</div><div class="v" id="stE2">0 / 2</div></div>
+      <div class="stat-box"><div class="k"><span data-icon="stat_dmg">⚔</span> Total DMG / Hits</div><div class="v" id="stTot">0 / 0</div></div>
+    </div>
+    <div class="row" style="margin-bottom:10px;font-size:12px;color:var(--muted)">
+      <span><span data-icon="stat_buff">📈</span> Stars Surge Buff: <strong id="stBuff" style="color:var(--text)">+0%</strong></span>
+      <span><span data-icon="stat_tentacle">🐙</span> Scaled Tentacle: <strong id="stTent" style="color:var(--text)">0</strong></span>
+      <span><span data-icon="stat_forbidden">☄</span> 15-Hit Pursuits: <strong id="stForb" style="color:var(--gold)">0</strong></span>
+    </div>
+
+    <h3>Orbit (1x / 2x / 3x)</h3>
+    <div class="orbit-slots" id="orbitBox"></div>
+
+    <div id="readyPanel" style="display:none">
+      <h3>Hand Asterisms (Click to Play)</h3>
+      <div class="row" id="handAstBox" style="margin-bottom:12px"></div>
+      <h3>Hand Runes (Click to Play)</h3>
+      <div class="row" id="handRuneBox" style="margin-bottom:12px"></div>
+    </div>
+
+    <div id="inputPanel" style="display:none">
+      <h3 id="inputTitle">Select Cards</h3>
+      <div id="alterContainer" style="display:none"></div>
+      <div id="cardPickerSection">
+        <div style="font-size:12px;color:var(--muted)">Selected Asterisms (<span id="astNeed">0</span>):</div>
+        <div class="tray" id="astTray"></div>
+        <div class="picker-grid" id="astButtons"></div>
+      </div>
+      <div id="runePickerSection">
+        <div style="font-size:12px;color:var(--muted)">Selected Runes (<span id="runeNeed">0</span>):</div>
+        <div class="tray" id="runeTray"></div>
+        <div class="rune-grid" id="runeButtons"></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="quickText" placeholder="Or type e.g. A1 S2 P3 A4 | HE GL" style="flex:1;width:auto" />
+        <button class="btn-primary" onclick="submitPending()">Confirm</button>
+        <button onclick="clearPending()">Clear</button>
+      </div>
+      <div id="heraldRankBox" style="margin-top:10px"></div>
+    </div>
+
+    <div id="finishedPanel" style="display:none">
+      <h3>Combat Horizon Complete</h3>
+      <p id="finalSummary"></p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="row">
+        <h3 style="margin:0">Advisor Ranking</h3>
+        <label style="flex-direction:row;align-items:center;gap:4px;font-size:11px"><input id="autoAnalyze" type="checkbox" style="width:auto" checked /> Auto</label>
+      </div>
+      <div class="row">
+        <button class="btn-primary" id="analyzeBtn" onclick="startAnalyze(false)"><span data-icon="analyze">🧠</span> Analyze</button>
+        <button onclick="startAnalyze(true)">Think +Deep</button>
+        <button class="btn-danger" id="cancelBtn" onclick="cancelSearch()" style="display:none"><span data-icon="stop">⏹</span> Stop</button>
+      </div>
+    </div>
+    <div id="analysisMeta" style="font-size:12px;color:var(--muted);margin-bottom:8px">Ready.</div>
+    <table>
+      <thead><tr><th>#</th><th>Move</th><th>Horizon DMG</th><th>T-DMG</th><th>T-Hits</th><th>P(15)</th><th>End EM</th><th></th></tr></thead>
+      <tbody id="rankBody"></tbody>
+    </table>
+  </div>
+</section>
+
+<section id="viewTrain" style="display:none">
+  <div class="ana-grid">
+    <div class="card">
+      <h3><span data-icon="menu_train">⚙</span> Overnight Backward-Induction Trainer</h3>
+      <div class="row" style="margin-bottom:10px">
+        <label>
+          <span class="tip-wrap">Deadline (dd/mm/yyyy hh:mm)
+            <span class="tip-icon" data-tip="Exact date &amp; time to stop cleanly and save. When set, the trainer loops continuously across rounds and uses all CPU cores until this time.">?</span>
+          </span>
+          <input id="trUntil" type="text" style="width:170px" />
+        </label>
+        <label>
+          <span class="tip-wrap">Break Every (min)
+            <span class="tip-icon" data-tip="Roughly how often (in minutes) the trainer pauses to let your laptop cool down. Default is 60 minutes.">?</span>
+          </span>
+          <input id="trBreakEvery" type="number" value="60" />
+        </label>
+        <label>
+          <span class="tip-wrap">Break Len (min)
+            <span class="tip-icon" data-tip="Length of each cooling pause (default 5 minutes). During a break you can click 'Skip Break' or 'Stop Safely'.">?</span>
+          </span>
+          <input id="trBreakLen" type="number" value="5" />
+        </label>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <label>
+          <span class="tip-wrap">Games / Round
+            <span class="tip-icon" data-tip="Full 6-turn simulated combats per round used to generate realistic Turn 1-6 board &amp; deck distributions.">?</span>
+          </span>
+          <input id="trGames" type="number" value="80" />
+        </label>
+        <label>
+          <span class="tip-wrap">Samples / Turn
+            <span class="tip-icon" data-tip="How many Turn-Boundary states per Turn (6 down to 1) are solved and added to the 8,000-sample ValueNet replay buffer each round.">?</span>
+          </span>
+          <input id="trSamples" type="number" value="240" />
+        </label>
+        <label>
+          <span class="tip-wrap">Draws / State
+            <span class="tip-icon" data-tip="Random 4-Asterism + 2-Rune opening hands solved and averaged per boundary state to reduce RNG noise. 6-8 is balanced; higher is smoother.">?</span>
+          </span>
+          <input id="trDraws" type="number" value="6" />
+        </label>
+        <label>
+          <span class="tip-wrap">Book Hands
+            <span class="tip-icon" data-tip="Fresh Turn-1 opening hands per (EM, E2) preset pre-solved deeply and stored in knowledge_cache.db for instant Book Move hits.">?</span>
+          </span>
+          <input id="trBook" type="number" value="15" />
+        </label>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <label>
+          <span class="tip-wrap">Threads
+            <span class="tip-icon" data-tip="CPU worker threads. Leave blank (Auto) to use all CPU cores when a Deadline is set, or 2 threads in single-round mode.">?</span>
+          </span>
+          <input id="trThreads" type="number" placeholder="Auto" />
+        </label>
+        <label>
+          <span class="tip-wrap">Priority
+            <span class="tip-icon" data-tip="Windows process CPU priority. 'normal' uses full speed overnight; 'below_normal' or 'idle' keeps games smooth while running in background.">?</span>
+          </span>
+          <select id="trPriority">
+            <option value="">Auto (normal w/ deadline)</option>
+            <option value="normal">normal</option>
+            <option value="below_normal">below_normal</option>
+            <option value="idle">idle</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <button class="btn-primary" id="trStartBtn" onclick="startTraining()">Start Overnight Training</button>
+        <button onclick="sendTrainCmd('skip_break')" id="trSkipBtn" disabled>Skip Break Now</button>
+        <button class="btn-danger" onclick="sendTrainCmd('stop')" id="trStopBtn" disabled><span data-icon="stop">⏹</span> Stop Safely</button>
+      </div>
+      <div id="trStatusLine" style="margin-top:10px;font-size:12px;color:var(--muted)">Status: Idle</div>
+      <ul class="guide-list">
+        <li><b>Backward Induction (T6 → T1):</b> Solves Turn 6 exact ground truth first, then trains Turns 5→1 sequentially into <code>value_model.bin</code>.</li>
+        <li><b>Experience Replay:</b> Rounds accumulate up to 8,000 samples per turn so overnight runs steadily sharpen predictions.</li>
+        <li><b>Hot Reload:</b> When training finishes or stops safely, Live Advisor automatically reloads the updated ValueNet.</li>
+      </ul>
+
+      <h3 style="margin-top:16px">Quick Fixed-Seed Replay Solver</h3>
+      <div class="row" style="margin-bottom:8px">
+        <label>Seed <input id="repSeed" type="number" value="42" /></label>
+        <label>EM <input id="repEm" type="number" value="25" /></label>
+        <label>Base Tent <input id="repTent" type="number" value="0" /></label>
+        <label style="flex-direction:row;align-items:center;gap:4px"><input id="repE2" type="checkbox" style="width:auto" checked /> E2</label>
+        <button class="btn-primary" onclick="runReplay()">Solve Seed</button>
+      </div>
+      <div id="replayOut" style="font-size:12px;color:#7ee787"></div>
+    </div>
+
+    <div class="card">
+      <h3>Live Training Subprocess Output</h3>
+      <div id="trConsole" class="console">Ready. Hover any (?) icon for details, then click Start Overnight Training.</div>
+    </div>
+  </div>
+</section>
+
+<section id="viewAna" style="display:none">
+  <div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <div class="row">
+        <h3 style="margin:0"><span data-icon="menu_ana">📊</span> Accumulated Database &amp; Model Telemetry</h3>
+        <select id="anaE2Filter" onchange="loadAnalytics()">
+          <option value="all">Cache Filter: All States</option>
+          <option value="e2">Cache Filter: E2 Enabled</option>
+          <option value="no_e2">Cache Filter: No E2</option>
+        </select>
+      </div>
+      <div class="row">
+        <button class="btn-primary" onclick="loadAnalytics()">Refresh Data</button>
+        <button onclick="runQuickBench()" id="benchBtn">Run Quick Benchmark (16 Games)</button>
+      </div>
+    </div>
+    <div class="stat-bar" style="grid-template-columns:repeat(5, 1fr)">
+      <div class="stat-box"><div class="k">Cached Board States</div><div class="v" id="anaCached">0</div></div>
+      <div class="stat-box"><div class="k">Bellman Replay Samples</div><div class="v" id="anaBellman">0</div></div>
+      <div class="stat-box"><div class="k">Benchmark Games</div><div class="v" id="anaGames">0</div></div>
+      <div class="stat-box"><div class="k">Database Size</div><div class="v" id="anaDbSize">0 KB</div></div>
+      <div class="stat-box"><div class="k">ValueNet Turns</div><div class="v" id="anaTurns">-</div></div>
+    </div>
+    <div id="anaDetailLine" style="font-size:12px;color:var(--muted)"></div>
+  </div>
+
+  <div class="ana-grid">
+    <div class="card"><h3>1. Policy 6-Turn Damage Progression (Mean DMG)</h3><div id="chartLearning" class="chart-wrap"></div></div>
+    <div class="card"><h3>2. Turn Set Allocation Mix (Pleiades vs Antares vs Scutum)</h3><div id="chartStrategy" class="chart-wrap"></div></div>
+    <div class="card"><h3>3. Expected Hits &amp; 15-Hit Rate by Etched Memory</h3><div id="chartHitsEm" class="chart-wrap"></div></div>
+    <div class="card"><h3>4. ValueNet Bellman Convergence (RMSE by Turn &amp; Round)</h3><div id="chartRmse" class="chart-wrap"></div></div>
+  </div>
+  <div class="card" style="margin-top:14px">
+    <h3>5. Top Recommended Action Distribution by Turn (Cached States)</h3>
+    <div id="actionMixTable"></div>
+  </div>
+</section>
+
+<section id="viewDb" style="display:none">
+  <div class="ana-grid">
+    <div class="card">
+      <h3><span data-icon="database">🗄</span> SQLite, Assets &amp; Checkpoint Inventory</h3>
+      <div id="dbInventoryBox" style="font-size:13px;line-height:1.7">Loading...</div>
+      <div class="row" style="margin-top:12px">
+        <button onclick="loadDbInventory()">Refresh Inventory</button>
+        <a href="/api/db/download"><button>Download knowledge_cache.db</button></a>
+        <a href="/api/model/download"><button>Download value_model.bin</button></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Maintenance &amp; Cleanup Controls</h3>
+      <p style="font-size:12px;color:var(--muted);margin-top:0">
+        Selective cleanup tools keep your trained neural weights safe when refreshing cache entries after engine updates.
+      </p>
+      <div class="row" style="flex-direction:column;align-items:stretch;gap:8px">
+        <button onclick="dbAction('/api/db/purge_stale', 'Purge outdated cache rows (engine_version < latest)?')">Purge Stale Cache Entries (Keep Latest + ValueNet)</button>
+        <button onclick="dbAction('/api/db/clear_cache', 'Clear ALL Opening Book / cached board states? (Keeps ValueNet & benchmarks)')">Clear Entire Opening Cache (Keeps ValueNet &amp; Benchmarks)</button>
+        <button onclick="dbAction('/api/db/clear_history', 'Clear training_rounds & benchmark_runs graph history?')">Clear Benchmark &amp; Training Log History</button>
+        <button class="btn-primary" onclick="dbAction('/api/db/vacuum', null)">Optimize &amp; Compact SQLite Database (VACUUM)</button>
+      </div>
+      <div id="dbActionMsg" style="margin-top:10px;font-size:12px;color:#7ee787"></div>
+    </div>
+  </div>
+</section>
+
+<section id="viewChangelog" style="display:none">
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:14px">
+      <div>
+        <h2 style="margin:0 0 4px 0"><span data-icon="changelog">📜</span> GTulu-Stockfish Changelog &amp; Build Info</h2>
+        <div id="changelogBuildMeta" style="font-size:12px;color:var(--muted)"></div>
+      </div>
+      <button onclick="switchView('hub')"><span data-icon="back">←</span> Return to Title Menu</button>
+    </div>
+    <div id="changelogBody"></div>
+  </div>
+</section>
+<section id="viewReadme" style="display:none">
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:14px">
+      <div class="row">
+        <button id="docBackReadmeBtn" onclick="openDocViewer('README.md')" style="display:none">← Back to README</button>
+        <span id="docFileName" class="badge">README.md</span>
+      </div>
+      <button onclick="switchView('hub')"><span data-icon="back">←</span> Return to Title Menu</button>
+    </div>
+    <div id="readmeContent" class="md-body">Loading...</div>
+  </div>
+</section>
+</div>
+
+<script src="/static/js/api.js"></script>
+<script src="/static/js/live.js"></script>
+<script src="/static/js/train.js"></script>
+<script src="/static/js/analyzer.js"></script>
+</body>
+</html>

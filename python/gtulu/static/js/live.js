@@ -1,0 +1,320 @@
+let snap = null;
+let presetsCache = [];
+let pollTimer = null;
+let needAst = 0, needRune = 0, selAst = [], selRunes = [], alterChoices = [];
+
+function cardCls(c) { return 'btn-' + c[0]; }
+
+async function loadPresets() {
+  try {
+    const ps = await api('/api/presets');
+    presetsCache = ps.presets || [];
+    renderPresets();
+  } catch (e) {}
+}
+
+function renderPresets() {
+  const hubBox = document.getElementById('hubPresets');
+  if (hubBox) {
+    hubBox.innerHTML = presetsCache.map((p, idx) =>
+      `<span class="hub-pill" onclick="loadPresetAndPlay(${idx})">${iconHtml('play_move')} ${p.name} (${p.initial_em} EM${p.has_e2 ? ' • E2' : ''})</span>`
+    ).join('');
+  }
+  const sel = document.getElementById('presetSelect');
+  if (sel) {
+    sel.innerHTML = '<option value="">-- Loadouts --</option>' +
+      presetsCache.map((p, idx) => `<option value="${idx}">${p.name}</option>`).join('');
+  }
+}
+
+function applyPresetObj(p) {
+  document.getElementById('cfgEm').value = p.initial_em;
+  document.getElementById('cfgMirror').checked = !!p.has_mirror;
+  document.getElementById('cfgE2').checked = !!p.has_e2;
+  document.getElementById('cfgTent').value = p.base_tentacle_dmg;
+  document.getElementById('cfgTentPct').value = Math.round((p.tentacle_dmg_bonus_pct || 0) * 100);
+  document.getElementById('cfgAtk').value = p.atk;
+  document.getElementById('cfgDef').value = p.def_stat;
+  document.getElementById('cfgMode').value = p.mode || 'dmg';
+  document.getElementById('cfgHorizon').value = String(p.horizon_turns || 6);
+}
+
+async function loadPresetAndPlay(idx) {
+  const p = presetsCache[idx];
+  if (!p) return;
+  switchView('live');
+  applyPresetObj(p);
+  await startNewCombat();
+}
+
+function applySelectedPreset() {
+  const idx = document.getElementById('presetSelect').value;
+  if (idx !== '') applyPresetObj(presetsCache[parseInt(idx, 10)]);
+}
+
+async function saveCurrentAsPreset() {
+  const name = prompt('Loadout name:');
+  if (!name) return;
+  const res = await api('/api/presets/save', {
+    name,
+    initial_em: parseInt(document.getElementById('cfgEm').value || '0', 10),
+    has_mirror: document.getElementById('cfgMirror').checked,
+    has_e2: document.getElementById('cfgE2').checked,
+    base_tentacle_dmg: parseFloat(document.getElementById('cfgTent').value || '0'),
+    tentacle_dmg_bonus_pct: parseFloat(document.getElementById('cfgTentPct').value || '0') / 100.0,
+    atk: parseFloat(document.getElementById('cfgAtk').value || '194'),
+    def_stat: parseFloat(document.getElementById('cfgDef').value || '108'),
+    mode: document.getElementById('cfgMode').value,
+    horizon_turns: parseInt(document.getElementById('cfgHorizon').value || '6', 10),
+  });
+  presetsCache = res.presets;
+  renderPresets();
+}
+
+async function refresh(autoTrigger = true) {
+  snap = await api('/api/state');
+  render();
+  const autoOn = document.getElementById('autoAnalyze').checked;
+  if (autoTrigger && autoOn && snap.phase === 'ready' && !snap.searching && snap.analysis === null) {
+    await startAnalyze(false);
+    return;
+  }
+  if (snap.searching && !pollTimer) {
+    pollTimer = setInterval(async () => {
+      snap = await api('/api/state');
+      render();
+      if (!snap.searching) { clearInterval(pollTimer); pollTimer = null; }
+    }, 250);
+  } else if (!snap.searching && pollTimer) {
+    clearInterval(pollTimer); pollTimer = null;
+  }
+}
+
+function renderDeckTracker(st) {
+  const td = Math.max(0, st.total_draw);
+  document.getElementById('drawCount').textContent = td;
+  document.getElementById('discCount').textContent = st.total_discard;
+  document.getElementById('reshuffleBadge').style.display = (td < 4) ? 'inline-block' : 'none';
+
+  let sumA = 0, sumS = 0, sumP = 0;
+  const bril = [0, 0, 0, 0, 0];
+  for (let b = 1; b <= 5; b++) {
+    const cA = st.draw_hist['A' + b], cS = st.draw_hist['S' + b], cP = st.draw_hist['P' + b];
+    sumA += cA; sumS += cS; sumP += cP;
+    bril[b - 1] = cA + cS + cP;
+  }
+  const denom = Math.max(1, td);
+  const pA = (sumA / denom * 100), pS = (sumS / denom * 100), pP = (sumP / denom * 100);
+  document.getElementById('barA').style.width = pA + '%';
+  document.getElementById('barS').style.width = pS + '%';
+  document.getElementById('barP').style.width = pP + '%';
+  document.getElementById('setLegend').innerHTML =
+    `<span style="color:#ffb3b3">${iconHtml('antares')} Antares: <b>${sumA}</b> (${pA.toFixed(0)}%)</span>` +
+    `<span style="color:#b6d8ff">${iconHtml('scutum')} Scutum: <b>${sumS}</b> (${pS.toFixed(0)}%)</span>` +
+    `<span style="color:#fde68a">${iconHtml('pleiades')} Pleiades: <b>${sumP}</b> (${pP.toFixed(0)}%)</span>`;
+
+  const rom = ['I', 'II', 'III', 'IV', 'V'];
+  document.getElementById('brilPills').innerHTML = bril.map((v, idx) => `<div class="bril-pill"><b>${rom[idx]}</b>: ${v}</div>`).join('');
+
+  let html = '';
+  for (const s of ['A', 'S', 'P']) {
+    for (let b = 1; b <= 5; b++) {
+      const code = s + b;
+      const d = st.draw_hist[code], disc = st.discard_hist[code];
+      const hand = (st.hand_hist && st.hand_hist[code]) || 0, orb = (st.orbit_hist && st.orbit_hist[code]) || 0;
+      const pct = td > 0 ? (d / td * 100).toFixed(1) : '0.0';
+      const subParts = [];
+      if (disc > 0) subParts.push(`D:${disc}`);
+      if (hand > 0) subParts.push(`H:${hand}`);
+      if (orb > 0) subParts.push(`O:${orb}`);
+      html += `<div class="tcell set-${s}${d === 0 ? ' empty' : ''}">` +
+              `<div class="lbl">${code}</div><div class="cnt">${d}</div>` +
+              `<div class="pct">${pct}%</div><div class="sub">${subParts.join(' ') || '&nbsp;'}</div></div>`;
+    }
+  }
+  document.getElementById('deckGrid').innerHTML = html;
+}
+
+function render() {
+  const st = snap.state, maxT = snap.horizon_turns || 6;
+  document.getElementById('modelBadge').textContent = snap.model_loaded ? 'ValueNet Active' : 'Analytical Mode';
+  document.getElementById('phaseBadge').textContent = snap.searching ? 'Thinking...' : snap.phase;
+  document.getElementById('phaseBadge').className = 'badge' + (snap.searching ? ' live' : '');
+  document.getElementById('undoBtn').disabled = !snap.can_undo;
+  document.getElementById('stTurn').textContent = `${Math.min(maxT, st.turn)} / ${maxT}`;
+  document.getElementById('stEm').textContent = `${st.etched_memory} / ${st.max_etched_memory}`;
+  document.getElementById('stE2').textContent = !st.has_e2 ? 'Off' : (st.e2_used_this_turn ? 'Spent' : (st.e2_armed ? 'ARMED (-2)' : `${st.asterisms_played_this_turn} / 2`));
+  document.getElementById('stTot').textContent = `${Math.round(snap.totals.total_dmg).toLocaleString()} / ${snap.totals.total_hits}`;
+  document.getElementById('stBuff').textContent = `+${st.stars_surge_buff_pct.toFixed(0)}%`;
+  document.getElementById('stTent').textContent = st.scaled_tentacle_dmg.toFixed(1);
+  document.getElementById('stForb').textContent = snap.totals.forbidden_count;
+
+  const obox = document.getElementById('orbitBox');
+  obox.innerHTML = '';
+  for (let i = 0; i < 3; i++) {
+    const c = st.orbit[i];
+    const div = document.createElement('div');
+    div.className = 'slot' + (c ? ` filled-${c[0]}` : '');
+    div.innerHTML = c
+      ? `<div style="font-size:18px;font-weight:700">${iconHtml(SET_ICON_KEY[c[0]])} ${c}</div><div style="font-size:11px">Slot ${i + 1} (${i + 1}x)</div>`
+      : `<div style="color:var(--muted)">Slot ${i + 1} (${i + 1}x)</div>`;
+    obox.appendChild(div);
+  }
+  renderDeckTracker(st);
+
+  document.getElementById('combatLog').innerHTML = snap.turn_log.slice().reverse().map(
+    x => `<div>T${x.turn}: <b>${x.event}</b>${x.dmg ? ` — ${Math.round(x.dmg).toLocaleString()} DMG` : ''}${x.hits ? ` (${x.hits} hits)` : ''}</div>`
+  ).join('');
+
+  document.getElementById('readyPanel').style.display = (snap.phase === 'ready') ? 'block' : 'none';
+  document.getElementById('finishedPanel').style.display = (snap.phase === 'finished') ? 'block' : 'none';
+  document.getElementById('inputPanel').style.display = (!['ready', 'finished'].includes(snap.phase)) ? 'block' : 'none';
+
+  if (snap.phase === 'ready') {
+    document.getElementById('handAstBox').innerHTML = st.hand_asterisms.map(
+      c => `<button class="${cardCls(c)}" onclick="execMove('PLAY ${c}')">${iconHtml(SET_ICON_KEY[c[0]])} ${c}</button>`
+    ).join('');
+    document.getElementById('handRuneBox').innerHTML = st.hand_runes.map(
+      r => `<button class="btn-R" ${r.cost_tier === 5 && !r.affordable ? 'disabled' : ''} onclick="execMove('${r.cost_tier === 0 ? 'RUNE ' + r.code + '(0)' : 'RUNE ' + r.code}')">${iconHtml(RUNE_ICON_KEY[r.code])} ${RUNE_NAMES[r.code]} (${r.effective_cost})</button>`
+    ).join('');
+  } else if (snap.phase !== 'finished') {
+    setupInputPanel();
+  } else {
+    document.getElementById('finalSummary').textContent =
+      `${maxT}-Turn Total DMG: ${Math.round(snap.totals.total_dmg).toLocaleString()} | Total Hits: ${snap.totals.total_hits} | 15-Hit Forbidden Pursuits: ${snap.totals.forbidden_count}`;
+  }
+  renderAnalysis();
+}
+
+function setupInputPanel() {
+  const p = snap.phase;
+  document.getElementById('alterContainer').style.display = 'none';
+  document.getElementById('heraldRankBox').innerHTML = '';
+  if (p === 'awaiting_turn_draw') { needAst = 4; needRune = 2; document.getElementById('inputTitle').textContent = `Turn ${snap.state.turn} Draw (4 Asterisms + 2 Runes)`; }
+  else if (p === 'awaiting_recast') { needAst = 4; needRune = 2; document.getElementById('inputTitle').textContent = `Recast (+${snap.pending_meta.aftershock_em || 0} Aftershock EM) -> 4 Asterisms + 2 Distinct Runes`; }
+  else if (p === 'awaiting_beckon') { needAst = 2; needRune = 0; document.getElementById('inputTitle').textContent = 'Beckon -> Select 2 Drawn Asterisms'; }
+  else if (p === 'awaiting_expand') { needAst = 0; needRune = 3; document.getElementById('inputTitle').textContent = 'Expand -> Select 3 Distinct Runes'; }
+  else if (p === 'awaiting_herald') { needAst = 0; needRune = 3; document.getElementById('inputTitle').textContent = 'Herald -> Select 3 Offered Runes'; }
+  else if (p === 'awaiting_alter') {
+    needAst = 0; needRune = 0;
+    document.getElementById('inputTitle').textContent = 'Alter -> Choose New Set for Each Hand Card';
+    const box = document.getElementById('alterContainer'); box.style.display = 'block';
+    const src = snap.pending_meta.source_cards || [];
+    if (alterChoices.length !== src.length) alterChoices = src.map(c => (c[0] === 'A' ? 'S' : 'A') + c[1]);
+    box.innerHTML = src.map((c, idx) => {
+      const opts = ['A', 'S', 'P'].filter(s => s !== c[0]).map(s => s + c[1]);
+      return `<div class="row" style="margin-bottom:6px"><span>${iconHtml(SET_ICON_KEY[c[0]])} ${c} →</span>` +
+        opts.map(o => `<button class="${alterChoices[idx] === o ? cardCls(o) : ''}" onclick="alterChoices[${idx}]='${o}';setupInputPanel()">${iconHtml(SET_ICON_KEY[o[0]])} ${o}</button>`).join('') + `</div>`;
+    }).join('');
+  }
+
+  document.getElementById('cardPickerSection').style.display = needAst > 0 ? 'block' : 'none';
+  document.getElementById('runePickerSection').style.display = needRune > 0 ? 'block' : 'none';
+  document.getElementById('astNeed').textContent = `${selAst.length}/${needAst}`;
+  document.getElementById('runeNeed').textContent = `${selRunes.length}/${needRune}`;
+  document.getElementById('astTray').innerHTML = selAst.map((c, i) => `<span class="chip ${cardCls(c)}" onclick="selAst.splice(${i},1);setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${c} ×</span>`).join('');
+  document.getElementById('runeTray').innerHTML = selRunes.map((r, i) => `<span class="chip btn-R" onclick="selRunes.splice(${i},1);setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${r} ×</span>`).join('');
+  document.getElementById('astButtons').innerHTML = CARDS.map(c => `<button class="${cardCls(c)}" ${selAst.length >= needAst ? 'disabled' : ''} onclick="selAst.push('${c}');setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${c}</button>`).join('');
+  document.getElementById('runeButtons').innerHTML = RUNES.map(r => `<button class="btn-R" ${selRunes.length >= needRune ? 'disabled' : ''} onclick="selRunes.push('${r}');setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${r} (${RUNE_NAMES[r]})</button>`).join('');
+}
+
+function clearPending() { selAst = []; selRunes = []; alterChoices = []; document.getElementById('quickText').value = ''; setupInputPanel(); }
+
+async function submitPending() {
+  try {
+    const qt = document.getElementById('quickText').value.trim();
+    if (qt) {
+      if (qt.includes('|')) { const [l, r] = qt.split('|'); selAst = l.trim().split(/\s+/).map(x => x.toUpperCase()); selRunes = r.trim().split(/\s+/).map(x => x.toUpperCase()); }
+      else if (needAst > 0) selAst = qt.split(/\s+/).map(x => x.toUpperCase());
+      else selRunes = qt.split(/\s+/).map(x => x.toUpperCase());
+    }
+    const p = snap.phase;
+    if (p === 'awaiting_turn_draw') await api('/api/draw_turn', { cards: selAst, r0: selRunes[0], r1: selRunes[1] });
+    else if (p === 'awaiting_recast') await api('/api/resolve_recast', { cards: selAst, r0: selRunes[0], r1: selRunes[1] });
+    else if (p === 'awaiting_beckon') await api('/api/resolve_beckon', { cards: selAst });
+    else if (p === 'awaiting_expand') await api('/api/resolve_expand', { runes: selRunes });
+    else if (p === 'awaiting_alter') await api('/api/resolve_alter', { cards: alterChoices });
+    else if (p === 'awaiting_herald') {
+      const res = await api('/api/rank_herald', { options: selRunes });
+      document.getElementById('heraldRankBox').innerHTML = '<h4>Best Herald Pick:</h4>' +
+        res.ranked.map((r, i) => `<button class="btn-R" style="margin-right:6px" onclick="pickHerald('${r.rune}')">${i === 0 ? '★ ' : ''}${iconHtml(RUNE_ICON_KEY[r.rune])} ${r.rune} (${Math.round(r.total_dmg).toLocaleString()} DMG | P15 ${(r.prob_15_hits * 100).toFixed(1)}%)</button>`).join('');
+      return;
+    }
+    clearPending();
+    await refresh(true);
+  } catch (e) { alert(e.message); }
+}
+
+async function pickHerald(r) { await api('/api/resolve_herald', { chosen: r }); clearPending(); await refresh(true); }
+async function execMove(actionStr) { try { clearPending(); await api('/api/play', { action: actionStr }); await refresh(true); } catch (e) { alert(e.message); } }
+
+async function startAnalyze(bypassCache) {
+  if (snap.phase !== 'ready') return;
+  const ms = parseInt(document.getElementById('cfgMs').value || '2500', 10);
+  snap = await api('/api/analyze_start', { time_limit_ms: ms, bypass_cache: bypassCache });
+  render();
+  if (snap.searching && !pollTimer) {
+    pollTimer = setInterval(async () => {
+      snap = await api('/api/state');
+      render();
+      if (!snap.searching) { clearInterval(pollTimer); pollTimer = null; }
+    }, 250);
+  }
+}
+
+async function cancelSearch() { await api('/api/cancel', {}); }
+
+function renderAnalysis() {
+  const a = snap.analysis, tbody = document.getElementById('rankBody');
+  document.getElementById('cancelBtn').style.display = snap.searching ? 'inline-block' : 'none';
+  document.getElementById('analyzeBtn').disabled = (snap.phase !== 'ready');
+
+  if (!a || !a.ranked) {
+    tbody.innerHTML = '';
+    document.getElementById('analysisMeta').textContent = snap.searching ? 'Starting live search...' : (snap.phase === 'ready' ? 'Click Analyze when Ready.' : 'Complete pending input.');
+    return;
+  }
+  let status = '';
+  if (a.source === 'offline_cache') {
+    status = a.stale ? 'STALE BOOK HIT (v1)' : 'OFFLINE BOOK HIT';
+    if (snap.searching) status += ' — continuing live deeper search...';
+  } else if (a.source === 'live_scout') {
+    status = `Pass ${a.completed_pass} (${a.elapsed_ms}ms) — refining deeper...`;
+  } else {
+    status = `${a.source === 'book_refined' ? 'Book + ' : ''}Pass ${a.completed_pass}${a.exact_turn_solved ? ' (EXACT)' : ''} | ${a.elapsed_ms}ms | ${(a.nodes_visited || 0).toLocaleString()} nodes`;
+  }
+  document.getElementById('analysisMeta').textContent = status;
+  tbody.innerHTML = a.ranked.slice(0, 10).map((r, i) => `
+    <tr class="${i === 0 ? 'top-pick' : ''}">
+      <td>${i + 1}</td><td><b>${actionIconHtml(r.action)} ${r.action}</b></td><td>${Math.round(r.total_dmg).toLocaleString()}</td>
+      <td>${Math.round(r.turn_dmg).toLocaleString()}</td><td>${r.turn_hits.toFixed(2)}</td>
+      <td>${(r.prob_15_hits * 100).toFixed(1)}%</td><td>${r.end_em.toFixed(1)}</td>
+      <td><button onclick="execMove('${r.action}')" ${snap.phase !== 'ready' ? 'disabled' : ''}>${iconHtml('play_move')} Play</button></td>
+    </tr>
+  `).join('');
+}
+
+async function startNewCombat() {
+  clearPending();
+  await api('/api/new', {
+    initial_em: parseInt(document.getElementById('cfgEm').value || '0', 10),
+    has_mirror: document.getElementById('cfgMirror').checked,
+    has_e2: document.getElementById('cfgE2').checked,
+    base_tentacle_dmg: parseFloat(document.getElementById('cfgTent').value || '0'),
+    tentacle_dmg_bonus_pct: parseFloat(document.getElementById('cfgTentPct').value || '0') / 100.0,
+    atk: parseFloat(document.getElementById('cfgAtk').value || '194'),
+    def_stat: parseFloat(document.getElementById('cfgDef').value || '108'),
+    mode: document.getElementById('cfgMode').value,
+    horizon_turns: parseInt(document.getElementById('cfgHorizon').value || '6', 10),
+    time_limit_ms: parseInt(document.getElementById('cfgMs').value || '2500', 10),
+  });
+  await refresh(false);
+}
+
+async function undoAction() { clearPending(); await api('/api/undo', {}); await refresh(false); }
+async function exportSave() {
+  const res = await fetch('/api/export');
+  const blob = new Blob([await res.text()], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `gtulu_t${snap.state.turn}.json`; a.click();
+}
+async function importSave(file) { if (!file) return; await api('/api/import', { raw: await file.text() }); clearPending(); await refresh(false); }
