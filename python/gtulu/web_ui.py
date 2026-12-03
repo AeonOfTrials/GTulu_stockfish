@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import re
 import argparse
 import json
 import mimetypes
@@ -11,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import gtulu as g
-from gtulu.changelog import CHANGELOG
+from gtulu.changelog import APP_VERSION, CHANGELOG
 from gtulu.config import ASSETS_BG_DIR, ASSETS_ICONS_DIR, ROOT_DIR, PresetStore
 from gtulu.replay_solver import solve_fixed_seed
 from gtulu.session import CombatSession
@@ -87,7 +89,8 @@ def make_handler(
             qs = urllib.parse.parse_qs(parsed.query)
 
             if path == "/" or path == "/index.html":
-                self._send_bytes(HTTPStatus.OK, (static_root / "index.html").read_bytes(), "text/html; charset=utf-8")
+                self._send_bytes(HTTPStatus.OK, (static_root / "index.html").read_bytes(),
+                                 "text/html; charset=utf-8")
             elif path.startswith("/static/"):
                 rel = urllib.parse.unquote(path[len("/static/"):]).lstrip("/")
                 target = (static_root / rel).resolve()
@@ -99,7 +102,14 @@ def make_handler(
             elif path == "/api/state":
                 self._send_json(HTTPStatus.OK, session.snapshot_dict())
             elif path == "/api/version":
-                info = dict(g.engine_build_info()) if hasattr(g, "engine_build_info") else {"version": "0.2.0", "compile_date": "unknown", "compile_time": ""}
+                info = dict(g.engine_build_info()) \
+                    if hasattr(g, "engine_build_info") \
+                    else {"compile_date": "unknown",
+                          "compile_time": ""}
+                info["engine_version"] = info.get("version", APP_VERSION)
+                info["version"] = APP_VERSION
+                info["changelog"] = CHANGELOG
+                self._send_json(HTTPStatus.OK, info)
                 info["changelog"] = CHANGELOG
                 self._send_json(HTTPStatus.OK, info)
             elif path == "/api/doc":
@@ -132,9 +142,24 @@ def make_handler(
                     })
             elif path == "/api/analytics":
                 e2_f = qs.get("e2", ["all"])[0]
-                self._send_json(HTTPStatus.OK, session.cache.get_analytics_summary(session.model_path, e2_filter=e2_f))
+                t_f = qs.get("turn", ["all"])[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    session.cache.get_analytics_summary(session.model_path, e2_filter=e2_f, turn_filter=t_f),
+                )
             elif path == "/api/db/inventory":
                 self._send_json(HTTPStatus.OK, session.cache.get_db_inventory(session.model_path))
+            elif path == "/api/db/table":
+                tbl = qs.get("name", ["cache"])[0]
+                lim = int(qs.get("limit", ["30"])[0])
+                off = int(qs.get("offset", ["0"])[0])
+                tf = qs.get("turn", ["all"])[0]
+                stale = qs.get("stale", ["0"])[0] in ("1", "true")
+                q = qs.get("q", [""])[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    session.cache.browse_table(tbl, limit=lim, offset=off, turn_filter=tf, stale_only=stale, search=q),
+                )
             elif path == "/api/db/download":
                 dbp = session.cache.db_path
                 if dbp.exists():
@@ -181,7 +206,8 @@ def make_handler(
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Icon not found"})
             elif path == "/api/export":
-                self._send_bytes(HTTPStatus.OK, session.export_json().encode("utf-8"), "application/json; charset=utf-8")
+                self._send_bytes(HTTPStatus.OK, session.export_json().encode("utf-8"),
+                                 "application/json; charset=utf-8")
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
@@ -292,12 +318,71 @@ def make_handler(
                 elif path == "/api/db/vacuum":
                     session.cache.vacuum()
                     self._send_json(HTTPStatus.OK, {"ok": True})
+                elif path == "/api/db/delete_row":
+                    ok = session.cache.delete_cache_row(body["zobrist_hex"], body["cfg_sig"])
+                    self._send_json(HTTPStatus.OK, {"deleted": ok})
+                elif path == "/api/db/clear_checkpoints":
+                    deleted = session.cache.clear_replay_checkpoints()
+                    self._send_json(HTTPStatus.OK, {"deleted": deleted})
                 elif path == "/api/presets/save":
                     items = presets.save_preset(body)
                     self._send_json(HTTPStatus.OK, {"presets": items})
                 elif path == "/api/presets/delete":
                     items = presets.delete_preset(body["name"])
                     self._send_json(HTTPStatus.OK, {"presets": items})
+                elif path == "/api/assets/bg/upload":
+                    fname = Path(str(body.get("filename", ""))).name
+                    if not fname.lower().endswith(".png"):
+                        raise ValueError("Background wallpaper must be a .png file")
+                    b64 = str(body.get("data_b64", ""))
+                    if "," in b64 and b64.startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    raw_bytes = base64.b64decode(b64, validate=True)
+                    if len(raw_bytes) > 25 * 1024 * 1024:
+                        raise ValueError("File exceeds 25 MB limit")
+                    bg_dir.mkdir(parents=True, exist_ok=True)
+                    (bg_dir / fname).write_bytes(raw_bytes)
+                    self._send_json(HTTPStatus.OK, {"saved": fname})
+                elif path == "/api/assets/bg/delete":
+                    fname = Path(str(body.get("filename", ""))).name
+                    target = (bg_dir / fname).resolve()
+                    if target.parent == bg_dir.resolve() and target.is_file():
+                        target.unlink()
+                        self._send_json(HTTPStatus.OK, {"deleted": fname})
+                    else:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Wallpaper not found"})
+                elif path == "/api/assets/icon/upload":
+                    slot = str(body.get("slot", "")).strip().lower()
+                    if not re.match(r"^[a-z0-9_]{1,40}$", slot):
+                        raise ValueError("Invalid icon slot name")
+                    ext = Path(str(body.get("filename", "icon.png"))).suffix.lower()
+                    if ext not in ICON_EXTS:
+                        raise ValueError(f"Unsupported icon extension '{ext}'. Allowed: {ICON_EXTS}")
+                    b64 = str(body.get("data_b64", ""))
+                    if "," in b64 and b64.startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    raw_bytes = base64.b64decode(b64, validate=True)
+                    if len(raw_bytes) > 5 * 1024 * 1024:
+                        raise ValueError("Icon exceeds 5 MB limit")
+                    icons_dir.mkdir(parents=True, exist_ok=True)
+                    for old_ext in ICON_EXTS:
+                        old_p = icons_dir / f"{slot}{old_ext}"
+                        if old_p.is_file():
+                            old_p.unlink()
+                    dest = icons_dir / f"{slot}{ext}"
+                    dest.write_bytes(raw_bytes)
+                    self._send_json(HTTPStatus.OK, {"saved": dest.name, "slot": slot})
+                elif path == "/api/assets/icon/delete":
+                    slot = str(body.get("slot", "")).strip().lower()
+                    if not re.match(r"^[a-z0-9_]{1,40}$", slot):
+                        raise ValueError("Invalid icon slot name")
+                    removed = []
+                    for ext in ICON_EXTS:
+                        p = icons_dir / f"{slot}{ext}"
+                        if p.is_file():
+                            p.unlink()
+                            removed.append(p.name)
+                    self._send_json(HTTPStatus.OK, {"deleted": removed, "slot": slot})
                 elif path == "/api/import":
                     session.import_json(body["raw"])
                     self._send_json(HTTPStatus.OK, {"ok": True})

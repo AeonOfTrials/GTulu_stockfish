@@ -166,6 +166,7 @@ const VIEW_TITLES = {
   train: 'Offline Training & Replay',
   ana: 'Visual Analyzer',
   db: 'Database Management',
+  assets: 'Assets Manager',
   changelog: 'Changelog & Build Info',
   readme: 'Disclaimers, Scope & Documentation',
 };
@@ -180,7 +181,7 @@ function switchView(v) {
     document.getElementById('workspaceTitle').textContent = VIEW_TITLES[v] || v;
   }
 
-  for (const k of ['hub', 'live', 'train', 'ana', 'db', 'changelog', 'readme']) {
+  for (const k of ['hub', 'live', 'train', 'ana', 'db', 'assets', 'changelog', 'readme']) {
     const cap = k[0].toUpperCase() + k.slice(1);
     const el = document.getElementById('view' + cap);
     if (!el) continue;
@@ -194,7 +195,11 @@ function switchView(v) {
   if (v === 'train') { initDeadlineInput(); pollTrainingStatus(); }
   if (v === 'ana') loadAnalytics();
   if (v === 'db') loadDbInventory();
+  if (v === 'assets') loadAssetsStudio();
   if (v === 'changelog') renderChangelogPage();
+
+  const insp = document.getElementById('dbRowInspector');
+  if (insp && v !== 'db') insp.style.display = 'none';
 }
 
 function escapeHtml(str) {
@@ -307,6 +312,16 @@ async function openDocViewer(docPath = 'README.md') {
   }
 }
 
+function renderHighlightItem(h) {
+  if (typeof h === 'string') {
+    return `<li>${inlineMd(h)}</li>`;
+  }
+  const subs = (h.sub && h.sub.length)
+      ? `<ul>${h.sub.map(s => `<li>${inlineMd(s)}</li>`).join('')}</ul>`
+      : '';
+  return `<li>${inlineMd(h.text || '')}${subs}</li>`;
+}
+
 async function loadHubSummary() {
   try {
     const [ana, ps, tr, st, ver] = await Promise.all([
@@ -331,7 +346,7 @@ async function loadHubSummary() {
     const latest = (ver.changelog && ver.changelog[0]) || null;
     if (latest) {
       document.getElementById('spoilerTitle').textContent = `v${latest.version} — ${latest.title} (${latest.date})`;
-      document.getElementById('spoilerList').innerHTML = latest.highlights.slice(0, 3).map(h => `<li>${h}</li>`).join('');
+      document.getElementById('spoilerList').innerHTML = latest.highlights.slice(0, 3).map(h => renderHighlightItem(h)).join('');
     }
 
     presetsCache = ps.presets || [];
@@ -359,14 +374,21 @@ document.addEventListener('click', (ev) => {
 async function renderChangelogPage() {
   const ver = versionInfoCache || await api('/api/version');
   versionInfoCache = ver;
+  const entries = ver.changelog || [];
   document.getElementById('changelogBuildMeta').textContent =
     `Version v${ver.version} • C++ Engine Compiled: ${ver.compile_date} ${ver.compile_time}`;
-  document.getElementById('changelogBody').innerHTML = (ver.changelog || []).map(entry => `
-    <div class="changelog-entry">
-      <h4>v${entry.version} — ${entry.title} <span style="color:var(--muted);font-weight:400;font-size:12px">(${entry.date})</span></h4>
-      <ul>${entry.highlights.map(h => `<li>${h}</li>`).join('')}</ul>
-    </div>
-  `).join('');
+  document.getElementById('changelogBody').innerHTML = entries.map((entry, listIdx) => {
+    const chronoIdx = entries.length - 1 - listIdx;
+    return `
+      <div class="changelog-entry" data-cidx="${chronoIdx}" onclick="focusRoadmapIndex(${chronoIdx})">
+        <h4>v${entry.version} — ${entry.title} <span style="color:var(--muted);font-weight:400;font-size:11px">(${entry.date})</span></h4>
+        <ul>${entry.highlights.map(h => renderHighlightItem(h)).join('')}</ul>
+      </div>
+    `;
+  }).join('');
+  if (typeof renderRoadmap3D === 'function') {
+    renderRoadmap3D(entries);
+  }
 }
 
 async function reloadModel() {
@@ -375,6 +397,43 @@ async function reloadModel() {
   else if (currentView === 'hub') await loadHubSummary();
   alert(res.model_loaded ? 'Reloaded value_model.bin!' : 'No value_model.bin found yet.');
 }
+
+let _activeTipEl = null;
+
+function _positionGlobalTip(ev, tip) {
+  const pad = 12;
+  const x = Math.min(window.innerWidth - tip.offsetWidth - pad, ev.clientX + 14);
+  const y = Math.min(window.innerHeight - tip.offsetHeight - pad, ev.clientY + 14);
+  tip.style.left = Math.max(8, x) + 'px';
+  tip.style.top = Math.max(8, y) + 'px';
+}
+
+document.addEventListener('mouseover', (ev) => {
+  const el = ev.target.closest('[data-tip]');
+  if (!el) return;
+  const tip = document.getElementById('anaTooltip');
+  if (!tip) return;
+  _activeTipEl = el;
+  tip.innerHTML = `<div style="font-size:12px;line-height:1.45;color:#e6edf3">${escapeHtml(el.getAttribute('data-tip') || '')}</div>`;
+  tip.style.display = 'block';
+  _positionGlobalTip(ev, tip);
+});
+
+document.addEventListener('mousemove', (ev) => {
+  if (!_activeTipEl) return;
+  const tip = document.getElementById('anaTooltip');
+  if (tip && tip.style.display === 'block') _positionGlobalTip(ev, tip);
+});
+
+document.addEventListener('mouseout', (ev) => {
+  if (!_activeTipEl) return;
+  const leaving = ev.target.closest('[data-tip]');
+  if (leaving === _activeTipEl && !leaving.contains(ev.relatedTarget)) {
+    _activeTipEl = null;
+    const tip = document.getElementById('anaTooltip');
+    if (tip) tip.style.display = 'none';
+  }
+});
 
 document.addEventListener('DOMContentLoaded', () => {
   initIcons();

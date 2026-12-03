@@ -20,33 +20,55 @@
     <span id="trainHeaderBadge" class="badge live" style="display:none">Training Running</span>
   </div>
   <div class="row">
-    <button id="bgNextBtn" onclick="nextBackground(true)" style="display:none"><span data-icon="wallpaper">🖼</span> Random Wallpaper</button>
+    <button id="bgNextBtn" onclick="nextBackground(true)" style="display:none">↻ Next Wallpaper</button>
     <button onclick="reloadModel()"><span data-icon="reload">↻</span> Reload Model</button>
+    <a href="https://github.com/AeonOfTrials/GTulu_stockfish" target="_blank" rel="noopener noreferrer"
+       class="github-pill" title="Open GitHub Repository">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+      </svg>
+      <span>GitHub</span>
+    </a>
   </div>
 </header>
 
-<!-- ==================== MASTER TITLE SCREEN ==================== -->
 <section id="viewHub">
   <div class="top-meta-center">
     <a href="#disclaimer" class="top-disclaimer-link" onclick="openDocViewer('README.md'); return false;">Disclaimer &amp; Scope</a>
   </div>
+
+  <div class="top-github-wrap">
+    <a href="https://github.com/AeonOfTrials/GTulu_stockfish" target="_blank" rel="noopener noreferrer"
+       class="github-pill" title="GitHub — AeonOfTrials/GTulu_stockfish">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+      </svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+
   <div class="title-block">
-    <h1 class="title-main"><span data-icon="app_logo"></span> GTULU — GODKING <span data-icon="app_logo"></span></h1>
-    <div class="title-sub">Die Gracia ✦ Stars Surge</div>
+    <h1 class="title-main"><span data-icon="app_logo">✦</span> GTULU — GODKING</h1>
+    <div class="title-sub">Special Form Tactical Engine • Stockfish Edition</div>
   </div>
 
   <div class="menu-stack">
     <button class="mc-btn mc-hero" onclick="switchView('live')">
-      <span class="mc-left"><span data-icon="menu_live">▶</span> Live Play Advisor</span>
+      <span data-icon="menu_live">▶</span>
+      <span>Live Play Advisor</span>
       <span class="mc-hint">1–6T Solver</span>
     </button>
-    <button class="mc-btn" onclick="switchView('train')">
-      <span class="mc-left"><span data-icon="menu_train">⚙</span> Offline Training &amp; Replay</span>
-      <span class="mc-hint">Overnight RL</span>
-    </button>
     <div class="mc-row-split">
-      <button class="mc-btn" onclick="switchView('ana')"><span data-icon="menu_ana">📊</span> Visual Analyzer</button>
-      <button class="mc-btn" onclick="switchView('db')"><span data-icon="menu_db">🗄</span> DB Management</button>
+      <button class="mc-btn" onclick="switchView('train')"><span
+              data-icon="menu_train">⚙</span><span>Offline Training</span></button>
+      <button class="mc-btn" onclick="switchView('ana')"><span data-icon="menu_ana">📊</span><span>Visual Analyzer</span>
+      </button>
+    </div>
+    <div class="mc-row-split">
+      <button class="mc-btn" onclick="switchView('db')"><span data-icon="menu_db">🗄</span><span>DB Management</span>
+      </button>
+      <button class="mc-btn" onclick="switchView('assets')"><span
+              data-icon="wallpaper">🖼</span><span>Assets Manager</span></button>
     </div>
   </div>
 
@@ -64,12 +86,12 @@
           <option value="300">BG: 5m</option>
           <option value="0">BG: Manual</option>
         </select>
-        <span class="clickable" onclick="nextBackground(true)"><span data-icon="wallpaper">🖼</span></span>
+        <span class="bg-cycle-btn" onclick="nextBackground(true)" title="Cycle wallpaper now">↻</span>
       </span>
     </div>
 
     <div class="meta-mid">
-      <span class="clickable" id="metaMid" onclick="toggleSpoiler(event)">v0.2.0 • Build ... • ▸ Changelog</span>
+      <span class="clickable" id="metaMid" onclick="toggleSpoiler(event)">v0.2.2 • Build ... • ▸ Changelog</span>
       <div id="changelogSpoiler" class="spoiler-pop">
         <h4 id="spoilerTitle">Latest Changes</h4>
         <ul id="spoilerList"></ul>
@@ -316,81 +338,460 @@
 </section>
 
 <section id="viewAna" style="display:none">
-  <div class="card" style="margin-bottom:14px">
-    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+  <!-- Telemetry Header + KPI Strip + Auto Insights -->
+  <div class="card ana-card-gold" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between;margin-bottom:12px">
       <div class="row">
-        <h3 style="margin:0"><span data-icon="menu_ana">📊</span> Accumulated Database &amp; Model Telemetry</h3>
-        <select id="anaE2Filter" onchange="loadAnalytics()">
-          <option value="all">Cache Filter: All States</option>
-          <option value="e2">Cache Filter: E2 Enabled</option>
-          <option value="no_e2">Cache Filter: No E2</option>
+        <h3 style="margin:0"><span data-icon="menu_ana">📊</span> Observatory Telemetry &amp; Accumulated Data</h3>
+        <select id="anaE2Filter" onchange="loadAnalytics()" title="Filter cached states by E2 status">
+          <option value="all">Cache: All E2</option>
+          <option value="e2">Cache: E2 Only</option>
+          <option value="no_e2">Cache: No E2</option>
+        </select>
+        <select id="anaTurnFilter" onchange="loadAnalytics()" title="Filter cached states by Turn">
+          <option value="all">Cache: All Turns</option>
+          <option value="1">Turn 1</option>
+          <option value="2">Turn 2</option>
+          <option value="3">Turn 3</option>
+          <option value="4">Turn 4</option>
+          <option value="5">Turn 5</option>
+          <option value="6">Turn 6</option>
         </select>
       </div>
       <div class="row">
-        <button class="btn-primary" onclick="loadAnalytics()">Refresh Data</button>
-        <button onclick="runQuickBench()" id="benchBtn">Run Quick Benchmark (16 Games)</button>
+        <button id="legendToggleBtn" onclick="toggleAnaLegend()">Hide Legend &amp; Policy Guide</button>
+        <button class="btn-primary" onclick="loadAnalytics()"><span data-icon="reload">↻</span> Refresh Data</button>
+        <button onclick="runQuickBench()" id="benchBtn"><span data-icon="play_move">▶</span> Run Quick Benchmark (16
+          Games)
+        </button>
       </div>
     </div>
-    <div class="stat-bar" style="grid-template-columns:repeat(5, 1fr)">
-      <div class="stat-box"><div class="k">Cached Board States</div><div class="v" id="anaCached">0</div></div>
-      <div class="stat-box"><div class="k">Bellman Replay Samples</div><div class="v" id="anaBellman">0</div></div>
-      <div class="stat-box"><div class="k">Benchmark Games</div><div class="v" id="anaGames">0</div></div>
-      <div class="stat-box"><div class="k">Database Size</div><div class="v" id="anaDbSize">0 KB</div></div>
-      <div class="stat-box"><div class="k">ValueNet Turns</div><div class="v" id="anaTurns">-</div></div>
+
+    <div class="ana-kpi-bar">
+      <div class="ana-kpi">
+        <div class="k">Cached States <span class="tip-icon"
+                                           data-tip="Unique Turn 1–6 board states stored in knowledge_cache.db from Opening Book generation and Live Play.">?</span>
+        </div>
+        <div class="v" id="anaCached">0</div>
+        <div class="sub" id="anaCachedSub">0 stale</div>
+      </div>
+      <div class="ana-kpi">
+        <div class="k">Bellman Samples <span class="tip-icon"
+                                             data-tip="Total training targets accumulated in ckpt_turn1..6.npz replay buffers via Turn 6→1 Backward DP.">?</span>
+        </div>
+        <div class="v" id="anaBellman">0</div>
+        <div class="sub" id="anaBellSub">Across T1–T6</div>
+      </div>
+      <div class="ana-kpi">
+        <div class="k">Benchmark Games <span class="tip-icon"
+                                             data-tip="Full 6-turn simulated combats logged in benchmark_runs across Greedy, Analytical, and ValueNet policies.">?</span>
+        </div>
+        <div class="v" id="anaGames">0</div>
+        <div class="sub" id="anaGamesSub">0 simulated turns</div>
+      </div>
+      <div class="ana-kpi">
+        <div class="k">ValueNet Gain <span class="tip-icon"
+                                           data-tip="Latest ValueNet mean 6-Turn DMG improvement over the Greedy single-step baseline.">?</span>
+        </div>
+        <div class="v" id="anaGain">—</div>
+        <div class="sub" id="anaGainSub">Run benchmark to measure</div>
+      </div>
+      <div class="ana-kpi">
+        <div class="k">ValueNet Coverage <span class="tip-icon"
+                                               data-tip="Which Turn-Boundary residual networks (T1–T6) are actively loaded in data/value_model.bin.">?</span>
+        </div>
+        <div class="v" id="anaTurns">-</div>
+        <div class="sub" id="anaModelSub">Not trained yet</div>
+      </div>
+      <div class="ana-kpi">
+        <div class="k">SQLite Footprint <span class="tip-icon"
+                                              data-tip="Total size of knowledge_cache.db on disk (manage or VACUUM in DB Management).">?</span>
+        </div>
+        <div class="v" id="anaDbSize">0 KB</div>
+        <div class="sub" id="anaRoundsSub">0 training rounds</div>
+      </div>
     </div>
+
     <div id="anaDetailLine" style="font-size:12px;color:var(--muted)"></div>
+    <div id="anaInsights" class="insights-banner"></div>
   </div>
 
-  <div class="ana-grid">
-    <div class="card"><h3>1. Policy 6-Turn Damage Progression (Mean DMG)</h3><div id="chartLearning" class="chart-wrap"></div></div>
-    <div class="card"><h3>2. Turn Set Allocation Mix (Pleiades vs Antares vs Scutum)</h3><div id="chartStrategy" class="chart-wrap"></div></div>
-    <div class="card"><h3>3. Expected Hits &amp; 15-Hit Rate by Etched Memory</h3><div id="chartHitsEm" class="chart-wrap"></div></div>
-    <div class="card"><h3>4. ValueNet Bellman Convergence (RMSE by Turn &amp; Round)</h3><div id="chartRmse" class="chart-wrap"></div></div>
+  <!-- Hideable Legend + Policy Assumptions & Scope Guide -->
+  <div id="legendDrawer" class="card legend-drawer">
+    <div class="legend-header">
+      <div class="row">
+        <h3 style="margin:0">Search Policies, Assumptions &amp; Interactive Legend</h3>
+        <span class="badge">Scope: GTulu Special Form Only • 45-Card Conservation • Dimensionless (τ, δ) Invariance</span>
+      </div>
+      <span style="font-size:11px;color:var(--muted)">Click colored pills below to toggle series visibility on charts</span>
+    </div>
+
+    <div id="legendBody">
+      <div class="legend-grid">
+        <div class="policy-card">
+          <div class="p-title" style="color:#98a2b3"><span>● Greedy Baseline</span><span
+                  class="badge">Zero Lookahead</span></div>
+          Plays free <code>0</code>-cost Runes immediately and places whichever Asterism yields the highest single-step
+          Orbit score. Ignores <code>E2</code> timing, <code>Recast</code>, <code>Orbit-Split</code>, and <code>Pleiades
+          → Antares</code> multi-turn scaling.
+        </div>
+        <div class="policy-card">
+          <div class="p-title" style="color:#4c9aff"><span>● Analytical Solver</span><span class="badge">Closed-Form Physics</span>
+          </div>
+          Runs exact intra-turn Expectimax (<code>Herald</code> fixed-point, binomial <code>Alter</code>, hypergeometric
+          <code>Beckon</code>, CRN <code>Recast</code>), scoring Turn-End leaves using a closed-form cubic <code>Pleiades
+          → Antares</code> estimator assuming average future Rune luck.
+        </div>
+        <div class="policy-card">
+          <div class="p-title" style="color:#3fb950"><span>● ValueNet (Learned RL)</span><span class="badge">Backward DP T6→T1</span>
+          </div>
+          Pairs exact intra-turn Expectimax with 6 residual neural networks (<code>32→64→64→4</code>) trained overnight
+          from Turn 6 backward, capturing stochastic <code>EM</code> economy, permanent <code>Gleam/Dim</code>
+          clustering, and <code>Alter</code> deck skew across 1–6 turn horizons.
+        </div>
+      </div>
+
+      <div class="series-toggle-row" id="seriesLegendPills"></div>
+    </div>
   </div>
-  <div class="card" style="margin-top:14px">
-    <h3>5. Top Recommended Action Distribution by Turn (Cached States)</h3>
-    <div id="actionMixTable"></div>
+
+  <!-- Charts Grid (Hero Chart Full Width + 2x2 Analytical Deep Dive) -->
+  <div class="ana-grid">
+    <div class="card ana-hero-card">
+      <div class="chart-head">
+        <h3>
+          1. Policy 6-Turn Performance Progression
+          <span class="tip-icon"
+                data-tip="Compares Greedy vs Analytical vs ValueNet across training rounds using 6-turn simulated combats (25 EM, E2 enabled). Toggle between Mean DMG, Median DMG, P90 ceiling, and 15-Hit Forbidden rate.">?</span>
+        </h3>
+        <div class="seg-switch" id="heroMetricSwitch">
+          <button class="active" onclick="setHeroMetric('mean_6t_dmg', this)">Mean DMG</button>
+          <button onclick="setHeroMetric('median_6t_dmg', this)">Median DMG</button>
+          <button onclick="setHeroMetric('p90_6t_dmg', this)">P90 Ceiling</button>
+          <button onclick="setHeroMetric('forbidden_per_game', this)">15-Hits / Game</button>
+        </div>
+      </div>
+      <div id="chartLearning" class="chart-wrap chart-tall"></div>
+    </div>
+
+    <div class="card ana-card-purple">
+      <div class="chart-head">
+        <h3>
+          2. Etched Memory Power Curve (Hits &amp; 15-Hit Rate)
+          <span class="tip-icon"
+                data-tip="Aggregates all cached Turn states matching your E2/Turn filters by Etched Memory bucket. Shows how higher EM scales average Turn Hits (bars) and Forbidden Pursuit probability P(15) (gold line).">?</span>
+        </h3>
+      </div>
+      <div id="chartHitsEm" class="chart-wrap"></div>
+    </div>
+
+    <div class="card ana-card-red">
+      <div class="chart-head">
+        <h3>
+          3. Strategic Set Allocation Mix (Pleiades vs Antares)
+          <span class="tip-icon"
+                data-tip="Shows how each policy allocates its 6 turns across mono-Pleiades (scaling), mono-Antares (burst), mono-Scutum (defense), and Mixed Orbit turns. Smart policies shift early turns to Pleiades and late turns to Antares.">?</span>
+        </h3>
+      </div>
+      <div id="chartStrategy" class="chart-wrap"></div>
+    </div>
+
+    <div class="card ana-card-green">
+      <div class="chart-head">
+        <h3>
+          4. ValueNet Bellman Convergence (Turn 6 → Turn 1)
+          <span class="tip-icon"
+                data-tip="Tracks Turn-by-Turn offline training health across rounds. Lower RMSE indicates ValueNet accurately predicts stochastic Turn-Boundary outcomes; Mean Residual shows empirical adjustment vs the Analytical physics baseline.">?</span>
+        </h3>
+        <div class="seg-switch" id="bellMetricSwitch">
+          <button class="active" onclick="setBellMetric('rmse_log', this)">RMSE (Log)</button>
+          <button onclick="setBellMetric('mean_log_res', this)">Mean Residual</button>
+          <button onclick="setBellMetric('samples', this)">Replay Buffer</button>
+        </div>
+      </div>
+      <div id="chartRmse" class="chart-wrap"></div>
+    </div>
+
+    <div class="card ana-card-gold">
+      <div class="chart-head">
+        <h3>
+          5. Opening &amp; Mid-Turn Decision Heatmap (Cached States)
+          <span class="tip-icon"
+                data-tip="Distribution of #1 recommended actions across Turn 1–6 cached positions, showing when the AI favors Pleiades scaling, Antares bursts, or Runes (Herald, Expand, Recast, Gleam/Dim).">?</span>
+        </h3>
+      </div>
+      <div id="actionMixTable" style="max-height:255px;overflow-y:auto"></div>
+    </div>
   </div>
 </section>
 
 <section id="viewDb" style="display:none">
-  <div class="ana-grid">
-    <div class="card">
-      <h3><span data-icon="database">🗄</span> SQLite, Assets &amp; Checkpoint Inventory</h3>
-      <div id="dbInventoryBox" style="font-size:13px;line-height:1.7">Loading...</div>
-      <div class="row" style="margin-top:12px">
-        <button onclick="loadDbInventory()">Refresh Inventory</button>
-        <a href="/api/db/download"><button>Download knowledge_cache.db</button></a>
-        <a href="/api/model/download"><button>Download value_model.bin</button></a>
-      </div>
-    </div>
+  <div class="db-shell">
+    <aside class="card db-sidebar">
+      <h3 style="margin-bottom:6px"><span data-icon="database">🗄</span> Storage Studio</h3>
+      <button class="db-nav-btn active" id="dbNavOverview" onclick="switchDbPane('overview')">Overview &amp; Storage
+        <span id="dbBadgeHealth" class="badge">...</span></button>
+      <button class="db-nav-btn" id="dbNavExplorer" onclick="switchDbPane('explorer')">Table Explorer <span
+              id="dbBadgeRows" class="badge">0</span></button>
+      <button class="db-nav-btn" id="dbNavMaint" onclick="switchDbPane('maint')">Maintenance &amp; Safety</button>
+      <hr style="border:none;border-top:1px solid var(--border);margin:8px 0;width:100%"/>
+      <button class="db-nav-btn" onclick="switchView('assets')">Open Assets Manager →</button>
+      <a href="/api/db/download" style="text-decoration:none">
+        <button style="width:100%">⬇ Backup .db</button>
+      </a>
+      <a href="/api/model/download" style="text-decoration:none">
+        <button style="width:100%">⬇ Backup ValueNet .bin</button>
+      </a>
+    </aside>
 
     <div class="card">
-      <h3>Maintenance &amp; Cleanup Controls</h3>
-      <p style="font-size:12px;color:var(--muted);margin-top:0">
-        Selective cleanup tools keep your trained neural weights safe when refreshing cache entries after engine updates.
-      </p>
-      <div class="row" style="flex-direction:column;align-items:stretch;gap:8px">
-        <button onclick="dbAction('/api/db/purge_stale', 'Purge outdated cache rows (engine_version < latest)?')">Purge Stale Cache Entries (Keep Latest + ValueNet)</button>
-        <button onclick="dbAction('/api/db/clear_cache', 'Clear ALL Opening Book / cached board states? (Keeps ValueNet & benchmarks)')">Clear Entire Opening Cache (Keeps ValueNet &amp; Benchmarks)</button>
-        <button onclick="dbAction('/api/db/clear_history', 'Clear training_rounds & benchmark_runs graph history?')">Clear Benchmark &amp; Training Log History</button>
-        <button class="btn-primary" onclick="dbAction('/api/db/vacuum', null)">Optimize &amp; Compact SQLite Database (VACUUM)</button>
+      <div class="db-header-strip">
+        <div class="row">
+          <h2 style="margin:0;font-size:18px" id="dbPaneTitle">Database &amp; Storage Overview</h2>
+          <span id="dbHealthPill" class="health-pill health-ok">Checking...</span>
+        </div>
+        <div class="row">
+          <span id="dbPathMeta" style="font-size:11px;color:var(--muted);font-family:Consolas,monospace"></span>
+          <button onclick="loadDbInventory()"><span data-icon="reload">↻</span> Refresh</button>
+        </div>
       </div>
-      <div id="dbActionMsg" style="margin-top:10px;font-size:12px;color:#7ee787"></div>
+
+      <div id="dbPaneOverview">
+        <div class="row" style="justify-content:space-between">
+          <h3 style="margin:0">Total Runtime Footprint: <span id="dbTotalKb" style="color:#f0f6fc">0 KB</span></h3>
+          <div class="row" style="font-size:11px">
+            <span style="color:#3fb950">■ SQLite DB (<span id="stDbKb">0</span> KB)</span>
+            <span style="color:#eab308">■ WAL (<span id="stWalKb">0</span> KB)</span>
+            <span style="color:#a78bfa">■ ValueNet (<span id="stVnKb">0</span> KB)</span>
+            <span style="color:#4c9aff">■ Checkpoints (<span id="stCkKb">0</span> KB)</span>
+          </div>
+        </div>
+        <div class="storage-bar" id="dbStorageBar"></div>
+
+        <div class="db-entity-grid">
+          <div class="db-entity-card" onclick="openTableInExplorer('cache')">
+            <div class="ec-top"><span>cache</span><span id="ecStaleTag" class="badge">v2</span></div>
+            <div class="ec-val" id="ecCache">0</div>
+            <div class="ec-sub">Cached board positions →</div>
+          </div>
+          <div class="db-entity-card" onclick="openTableInExplorer('training_rounds')">
+            <div class="ec-top"><span>training_rounds</span><span>DP logs</span></div>
+            <div class="ec-val" id="ecTrain">0</div>
+            <div class="ec-sub">Turn updates logged →</div>
+          </div>
+          <div class="db-entity-card" onclick="openTableInExplorer('benchmark_runs')">
+            <div class="ec-top"><span>benchmark_runs</span><span>Sim</span></div>
+            <div class="ec-val" id="ecBench">0</div>
+            <div class="ec-sub">Policy evaluations →</div>
+          </div>
+          <div class="db-entity-card" onclick="openTableInExplorer('configs_meta')">
+            <div class="ec-top"><span>configs_meta</span><span>Profiles</span></div>
+            <div class="ec-val" id="ecCfg">0</div>
+            <div class="ec-sub">Unique stat signatures →</div>
+          </div>
+        </div>
+
+        <h3 style="margin-top:14px">Experience Replay Buffers (Cap: 8,000 samples / turn)</h3>
+        <div id="dbGaugeGrid" class="gauge-grid"></div>
+      </div>
+
+      <div id="dbPaneExplorer" style="display:none">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div class="row">
+            <select id="dbTableSelect" onchange="dbTableOffset=0;loadDbTable()">
+              <option value="cache">Table: cache (Opening Book)</option>
+              <option value="training_rounds">Table: training_rounds</option>
+              <option value="benchmark_runs">Table: benchmark_runs</option>
+              <option value="configs_meta">Table: configs_meta</option>
+            </select>
+            <select id="dbTableTurn" onchange="dbTableOffset=0;loadDbTable()">
+              <option value="all">All Turns</option>
+              <option value="1">Turn 1</option>
+              <option value="2">Turn 2</option>
+              <option value="3">Turn 3</option>
+              <option value="4">Turn 4</option>
+              <option value="5">Turn 5</option>
+              <option value="6">Turn 6</option>
+            </select>
+            <label style="flex-direction:row;align-items:center;gap:4px"><input id="dbTableStale" type="checkbox"
+                                                                                style="width:auto"
+                                                                                onchange="dbTableOffset=0;loadDbTable()"/>
+              Stale only</label>
+            <input id="dbTableSearch" placeholder="Search hash / action..." style="width:170px"
+                   oninput="dbTableOffset=0;loadDbTable()"/>
+          </div>
+          <div class="row">
+            <button onclick="pageDbTable(-1)" id="dbPrevBtn">◀ Prev</button>
+            <span id="dbPageInfo" style="font-size:12px;color:var(--muted)">0–0 / 0</span>
+            <button onclick="pageDbTable(1)" id="dbNextBtn">Next ▶</button>
+          </div>
+        </div>
+        <div id="dbTableWrap" class="db-table-wrap"></div>
+      </div>
+
+      <div id="dbPaneMaint" style="display:none">
+        <h3>Safe Optimization &amp; Hygiene</h3>
+        <div class="maint-row">
+          <div>
+            <b>Purge Outdated Cache Entries (<code>engine_version &lt; latest</code>)</b>
+            <div class="mr-desc">Removes only stale pre-update cache hits while preserving valid v2 entries, ValueNet,
+              and benchmarks.
+            </div>
+          </div>
+          <button onclick="confirmDbAction('/api/db/purge_stale', 'Purge Stale Cache', 'Delete only outdated cache rows from before the latest engine version?')">
+            Purge Stale (<span id="maintStaleCount">0</span>)
+          </button>
+        </div>
+        <div class="maint-row">
+          <div>
+            <b>Optimize &amp; Compact SQLite Database (<code>VACUUM</code>)</b>
+            <div class="mr-desc">Checkpoints the WAL journal and reclaims unused disk space after deletions.</div>
+          </div>
+          <button class="btn-primary" onclick="runDbActionDirect('/api/db/vacuum')">Run VACUUM</button>
+        </div>
+
+        <div class="danger-zone">
+          <h3 style="color:#ffb3b3">Danger Zone (Destructive Resets)</h3>
+          <div class="maint-row">
+            <div>
+              <b>Clear Entire Opening Book &amp; Search Cache</b>
+              <div class="mr-desc">Deletes all rows in <code>cache</code>, <code>state_meta</code>, and <code>configs_meta</code>.
+                Your trained <code>value_model.bin</code> is untouched.
+              </div>
+            </div>
+            <button class="btn-danger"
+                    onclick="confirmDbAction('/api/db/clear_cache', 'Clear Opening Cache', 'This permanently clears ALL cached board evaluations. ValueNet weights remain intact.')">
+              Clear Cache
+            </button>
+          </div>
+          <div class="maint-row">
+            <div>
+              <b>Clear Training &amp; Benchmark Log History</b>
+              <div class="mr-desc">Clears historical chart records in <code>training_rounds</code> and <code>benchmark_runs</code>.
+              </div>
+            </div>
+            <button class="btn-danger"
+                    onclick="confirmDbAction('/api/db/clear_history', 'Clear Telemetry History', 'Permanently delete all training round logs and benchmark simulation records?')">
+              Clear History
+            </button>
+          </div>
+          <div class="maint-row">
+            <div>
+              <b>Delete Replay Buffer Checkpoints (<code>ckpt_turn1..6.npz</code>)</b>
+              <div class="mr-desc">Removes accumulated Bellman training samples on disk. Future overnight runs will
+                rebuild buffers from scratch.
+              </div>
+            </div>
+            <button class="btn-danger"
+                    onclick="confirmDbAction('/api/db/clear_checkpoints', 'Delete Replay Checkpoints', 'Permanently delete ckpt_turn1..6.npz files on disk?')">
+              Delete Buffers
+            </button>
+          </div>
+        </div>
+        <div id="dbActionMsg" style="margin-top:12px;font-size:12px;color:#7ee787"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+  <!-- ==================== WORKSPACE: DEDICATED ASSETS MANAGER ==================== -->
+  <section id="viewAssets" style="display:none">
+    <div class="db-shell">
+      <aside class="card db-sidebar">
+        <h3 style="margin-bottom:6px"><span data-icon="wallpaper">🖼</span> Assets Studio</h3>
+        <button class="db-nav-btn active" id="asNavBg" onclick="switchAssetsPane('bg')">Wallpapers <span id="asBadgeBg"
+                                                                                                         class="badge">0</span>
+        </button>
+        <button class="db-nav-btn" id="asNavIcons" onclick="switchAssetsPane('icons')">Custom UI Icons <span
+                id="asBadgeIcons" class="badge">0/33</span></button>
+        <button class="db-nav-btn" id="asNavLoadouts" onclick="switchAssetsPane('loadouts')">Saved Loadouts <span
+                id="asBadgePresets" class="badge">0</span></button>
+        <hr style="border:none;border-top:1px solid var(--border);margin:8px 0;width:100%"/>
+        <button class="db-nav-btn" onclick="switchView('db')">Open DB Management →</button>
+      </aside>
+
+    <div class="card">
+      <div class="db-header-strip">
+        <div class="row">
+          <h2 style="margin:0;font-size:18px" id="asPaneTitle">Background Wallpapers</h2>
+          <span class="health-pill health-ok" id="asSubMeta">0 PNG(s) active</span>
+        </div>
+        <div class="row">
+          <button onclick="loadAssetsStudio()"><span data-icon="reload">↻</span> Refresh</button>
+        </div>
+      </div>
+
+      <!-- Wallpapers Pane -->
+      <div id="asPaneBg">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div style="font-size:12px;color:var(--muted)">Folder: <code id="asBgDirLbl">assets/backgrounds/</code>
+            (leaving empty falls back to monochrome dark)
+          </div>
+          <div class="row">
+            <input id="bgUploadInput" type="file" accept=".png,image/png" multiple style="display:none"
+                   onchange="uploadWallpapers(this.files)"/>
+            <button class="btn-primary" onclick="document.getElementById('bgUploadInput').click()">+ Import PNG
+              Wallpaper(s)
+            </button>
+          </div>
+        </div>
+        <div id="asBgGallery" class="asset-thumb-grid"></div>
+      </div>
+
+      <!-- Custom Icons Pane -->
+      <div id="asPaneIcons" style="display:none">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
+          Folder: <code id="asIconDirLbl">assets/icons/</code> • Upload <code>.svg</code>, <code>.png</code>, <code>.webp</code>,
+          or <code>.ico</code> onto any slot, or Reset to revert to its default symbol.
+        </div>
+        <input id="iconUploadInput" type="file" accept=".svg,.png,.webp,.ico" style="display:none"
+               onchange="handleIconFilePicked(this.files[0])"/>
+        <div id="asIconGrid" class="icon-slot-grid"></div>
+      </div>
+
+      <!-- Saved Loadouts Pane -->
+      <div id="asPaneLoadouts" style="display:none">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
+          Saved GTulu character stat presets stored in <code>data/presets.json</code>.
+        </div>
+        <div id="asPresetsList" class="row" style="flex-direction:column;align-items:stretch;gap:8px"></div>
+      </div>
     </div>
   </div>
 </section>
 
 <section id="viewChangelog" style="display:none">
   <div class="card">
-    <div class="row" style="justify-content:space-between;margin-bottom:14px">
+    <div class="rm-toolbar">
       <div>
-        <h2 style="margin:0 0 4px 0"><span data-icon="changelog">📜</span> GTulu-Stockfish Changelog &amp; Build Info</h2>
+        <h2 style="margin:0 0 3px 0"><span data-icon="changelog">📜</span> Release Journey Roadmap</h2>
         <div id="changelogBuildMeta" style="font-size:12px;color:var(--muted)"></div>
       </div>
-      <button onclick="switchView('hub')"><span data-icon="back">←</span> Return to Title Menu</button>
+      <div class="row">
+        <span id="rmJourneyHud" class="rm-coords-hud">Origin (0; 0; 0) ➔ (0; 0; 0)</span>
+        <button onclick="stepRoadmap(-1)">◀ Prev</button>
+        <button onclick="stepRoadmap(1)">Next ▶</button>
+        <button class="btn-primary" onclick="focusLatestRoadmap()">Latest</button>
+        <button id="rmCamModeBtn" onclick="toggleFree3D()">View: 2D Pan</button>
+        <button onclick="fitFullRoadmap()">Fit Full Roadmap</button>
+        <button id="rmLinearToggleBtn" onclick="toggleLinearChangelog()">Hide List</button>
+        <button onclick="switchView('hub')"><span data-icon="back">←</span> Title Menu</button>
+      </div>
     </div>
-    <div id="changelogBody"></div>
+
+    <div id="rmLayout" class="rm-layout">
+      <div id="rmStage" class="rm-stage">
+        <canvas id="rmCanvas"></canvas>
+        <div id="rmOverlay" class="rm-overlay"></div>
+        <div id="rmHintBar" class="rm-hint-bar">2D Pan — Left/Middle Drag: Pan • Wheel: Zoom • Click Node/Card: Focus
+        </div>
+      </div>
+
+      <aside id="changelogLinearWrap" class="rm-linear-rail">
+        <h3 style="margin-top:0">Release Timeline (Click to Jump)</h3>
+        <div id="changelogBody"></div>
+      </aside>
+    </div>
   </div>
 </section>
 <section id="viewReadme" style="display:none">
@@ -407,9 +808,26 @@
 </section>
 </div>
 
+<div id="anaTooltip" class="hud-tooltip"></div>
+
+<div id="dbConfirmModal" class="modal-backdrop">
+  <div class="modal-box">
+    <h3 id="dbModalTitle" style="color:#fde68a;margin:0 0 8px 0">Confirm Action</h3>
+    <p id="dbModalDesc" style="margin:0 0 16px 0;font-size:13px;color:#d0d7de;line-height:1.5"></p>
+    <div class="row" style="justify-content:flex-end">
+      <button onclick="closeDbModal()">Cancel</button>
+      <button id="dbModalConfirmBtn" class="btn-danger">Confirm</button>
+    </div>
+  </div>
+</div>
+<div id="dbRowInspector" class="db-inspector" style="display:none"></div>
+
 <script src="/static/js/api.js"></script>
 <script src="/static/js/live.js"></script>
 <script src="/static/js/train.js"></script>
 <script src="/static/js/analyzer.js"></script>
+<script src="/static/js/db.js"></script>
+<script src="/static/js/assets.js"></script>
+<script src="/static/js/changelog.js"></script>
 </body>
 </html>

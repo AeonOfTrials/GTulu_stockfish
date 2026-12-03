@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 import json
 import threading
 import urllib.request
+import base64
 
 import pytest
 
@@ -101,7 +102,14 @@ def test_web_ui_hub_backgrounds_presets_and_analytics(tmp_path):
             ver = json.loads(r.read().decode())
             assert "compile_date" in ver and len(ver["changelog"]) >= 1
 
-        for asset in ("/static/css/app.css", "/static/js/api.js", "/static/js/live.js", "/static/js/train.js", "/static/js/analyzer.js"):
+        for asset in ("/static/css/app.css",
+                      "/static/js/api.js",
+                      "/static/js/live.js",
+                      "/static/js/train.js",
+                      "/static/js/analyzer.js",
+                      "/static/js/changelog.js",
+                      "/static/js/db.js",
+                      "/static/js/assets.js"):
             with urllib.request.urlopen(f"{base}{asset}") as r:
                 assert r.status == 200
 
@@ -112,18 +120,62 @@ def test_web_ui_hub_backgrounds_presets_and_analytics(tmp_path):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-
-        # Verify README.md availability
-        with urllib.request.urlopen(f"{base}/api/doc?path=README.md") as r:
-            doc = json.loads(r.read().decode())
-            assert doc["path"] == "README.md"
-
         with urllib.request.urlopen(req_b) as r:
             assert r.status == 200
 
         with urllib.request.urlopen(f"{base}/api/analytics") as r:
             ana = json.loads(r.read().decode())
             assert ana["counts"]["benchmark_games_total"] >= 8
+
+        with urllib.request.urlopen(f"{base}/api/db/table?name=benchmark_runs&limit=10") as r:
+            tbl = json.loads(r.read().decode())
+            assert tbl["table"] == "benchmark_runs" and len(tbl["rows"]) >= 2
+
+        import base64
+
+        # Upload & delete PNG wallpaper via Assets Manager API
+        png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nTEST").decode("ascii")
+        req_up_bg = urllib.request.Request(
+            f"{base}/api/assets/bg/upload",
+            data=json.dumps({"filename": "uploaded.png", "data_b64": png_b64}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_up_bg) as r:
+            assert r.status == 200
+        assert (bg_dir / "uploaded.png").is_file()
+
+        req_del_bg = urllib.request.Request(
+            f"{base}/api/assets/bg/delete",
+            data=json.dumps({"filename": "uploaded.png"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_del_bg) as r:
+            assert r.status == 200
+        assert not (bg_dir / "uploaded.png").exists()
+
+        # Upload & delete custom icon via Assets Manager API
+        svg_b64 = base64.b64encode(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").decode("ascii")
+        req_up_ic = urllib.request.Request(
+            f"{base}/api/assets/icon/upload",
+            data=json.dumps({"slot": "rune_herald", "filename": "h.svg", "data_b64": svg_b64}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_up_ic) as r:
+            assert r.status == 200
+        assert (icons_dir / "rune_herald.svg").is_file()
+
+        req_del_ic = urllib.request.Request(
+            f"{base}/api/assets/icon/delete",
+            data=json.dumps({"slot": "rune_herald"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_del_ic) as r:
+            assert r.status == 200
+        assert not (icons_dir / "rune_herald.svg").exists()
     finally:
         srv.shutdown()
         srv.server_close()

@@ -379,10 +379,12 @@ class KnowledgeCache:
             cache_cnt = con.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
             stale_cnt = con.execute("SELECT COUNT(*) FROM cache WHERE engine_version < ?", (ENGINE_VERSION,)).fetchone()[0]
             cfg_cnt = con.execute("SELECT COUNT(*) FROM configs_meta").fetchone()[0]
+            state_cnt = con.execute("SELECT COUNT(*) FROM state_meta").fetchone()[0]
             train_cnt = con.execute("SELECT COUNT(*) FROM training_rounds").fetchone()[0]
             bench_cnt = con.execute("SELECT COUNT(*) FROM benchmark_runs").fetchone()[0]
 
         ckpts = []
+        ckpt_total_kb = 0.0
         for t in range(1, 7):
             p = self.db_path.parent / f"ckpt_turn{t}.npz"
             if p.exists():
@@ -393,23 +395,203 @@ class KnowledgeCache:
                         n = int(d["X"].shape[0])
                 except Exception:
                     pass
-                ckpts.append({"turn": t, "samples": n, "size_kb": round(p.stat().st_size / 1024.0, 1)})
+                sz = round(p.stat().st_size / 1024.0, 1)
+                ckpt_total_kb += sz
+                ckpts.append({"turn": t, "samples": n, "cap": 8000, "size_kb": sz})
             else:
-                ckpts.append({"turn": t, "samples": 0, "size_kb": 0.0})
+                ckpts.append({"turn": t, "samples": 0, "cap": 8000, "size_kb": 0.0})
+
+        wal_path = Path(str(self.db_path) + "-wal")
+        db_kb = round((self.db_path.stat().st_size if self.db_path.exists() else 0) / 1024.0, 1)
+        wal_kb = round((wal_path.stat().st_size if wal_path.exists() else 0) / 1024.0, 1)
+        model_kb = round((model_path.stat().st_size if model_path.exists() else 0) / 1024.0, 1)
 
         return {
             "db_path": str(self.db_path),
-            "db_size_kb": round((self.db_path.stat().st_size if self.db_path.exists() else 0) / 1024.0, 1),
+            "db_size_kb": db_kb,
+            "wal_size_kb": wal_kb,
+            "ckpt_total_kb": round(ckpt_total_kb, 1),
+            "total_footprint_kb": round(db_kb + wal_kb + model_kb + ckpt_total_kb, 1),
             "engine_version": ENGINE_VERSION,
             "cache_rows": int(cache_cnt),
             "stale_cache_rows": int(stale_cnt),
             "configs_rows": int(cfg_cnt),
+            "state_meta_rows": int(state_cnt),
             "training_rows": int(train_cnt),
             "benchmark_rows": int(bench_cnt),
             "model_exists": model_path.exists(),
-            "model_size_kb": round((model_path.stat().st_size if model_path.exists() else 0) / 1024.0, 1),
+            "model_size_kb": model_kb,
+            "model_mtime": datetime.fromtimestamp(model_path.stat().st_mtime).isoformat(
+                timespec="seconds") if model_path.exists() else None,
             "checkpoints": ckpts,
         }
+
+    def browse_table(
+            self,
+            table: str,
+            limit: int = 30,
+            offset: int = 0,
+            turn_filter: str = "all",
+            stale_only: bool = False,
+            search: str = "",
+    ) -> dict:
+        lim = max(1, min(100, int(limit)))
+        off = max(0, int(offset))
+        q = search.strip()
+
+        with self._connect() as con:
+            if table == "cache":
+                clauses = []
+                params: list = []
+                if turn_filter in ("1", "2", "3", "4", "5", "6"):
+                    clauses.append("c.turn = ?")
+                    params.append(int(turn_filter))
+                if stale_only:
+                    clauses.append("c.engine_version < ?")
+                    params.append(ENGINE_VERSION)
+                if q:
+                    clauses.append("(c.zobrist_hex LIKE ? OR c.ranked_json LIKE ?)")
+                    params.extend([f"%{q}%", f"%{q}%"])
+                w = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+                total = con.execute(f"SELECT COUNT(*) FROM cache c {w}", params).fetchone()[0]
+                raw_rows = con.execute(
+                    f"""
+                    SELECT c.zobrist_hex, c.cfg_sig, c.turn, c.completed_pass, c.nodes_visited,
+                           c.engine_version, COALESCE(sm.etched_memory, cm.initial_em, -1) AS em,
+                           COALESCE(cm.has_e2, 0) AS has_e2, c.ranked_json
+                    FROM cache c
+                    LEFT JOIN state_meta sm ON c.zobrist_hex = sm.zobrist_hex AND c.cfg_sig = sm.cfg_sig
+                    LEFT JOIN configs_meta cm ON c.cfg_sig = cm.cfg_sig
+                    {w}
+                    ORDER BY c.turn ASC, c.nodes_visited DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [*params, lim, off],
+                ).fetchall()
+                rows = []
+                for r in raw_rows:
+                    ranked = json.loads(r[8]) if r[8] else []
+                    top = ranked[0] if ranked else {}
+                    rows.append({
+                        "zobrist_hex": r[0], "cfg_sig": r[1], "turn": r[2],
+                        "completed_pass": r[3], "nodes_visited": r[4],
+                        "engine_version": r[5], "stale": int(r[5]) < ENGINE_VERSION,
+                        "em": r[6], "has_e2": bool(r[7]),
+                        "top_action": top.get("action", "-"),
+                        "top_dmg": round(float(top.get("total_dmg", 0.0)), 1),
+                        "top_hits": round(float(top.get("turn_hits", 0.0)), 2),
+                        "ranked": ranked[:6],
+                    })
+                return {"table": table, "total": int(total), "rows": rows}
+
+            if table == "training_rounds":
+                clauses = []
+                params = []
+                if turn_filter in ("1", "2", "3", "4", "5", "6"):
+                    clauses.append("turn = ?")
+                    params.append(int(turn_filter))
+                w = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+                total = con.execute(f"SELECT COUNT(*) FROM training_rounds {w}", params).fetchone()[0]
+                raw_rows = con.execute(
+                    f"""
+                    SELECT id, ts, round_num, turn, samples_count, draws_per_state,
+                           mean_log_res, rmse_log, mean_true_dmg, mean_true_hits, elapsed_sec
+                    FROM training_rounds {w}
+                    ORDER BY id DESC LIMIT ? OFFSET ?
+                    """,
+                    [*params, lim, off],
+                ).fetchall()
+                rows = [
+                    {
+                        "id": r[0], "ts": r[1], "round_num": r[2], "turn": r[3],
+                        "samples": r[4], "draws": r[5], "mean_log_res": round(r[6], 4),
+                        "rmse_log": round(r[7], 4), "mean_true_dmg": round(r[8], 1),
+                        "mean_true_hits": round(r[9], 2), "elapsed_sec": round(r[10], 2),
+                    }
+                    for r in raw_rows
+                ]
+                return {"table": table, "total": int(total), "rows": rows}
+
+            if table == "benchmark_runs":
+                clauses = []
+                params = []
+                if q:
+                    clauses.append("label LIKE ?")
+                    params.append(f"%{q}%")
+                w = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+                total = con.execute(f"SELECT COUNT(*) FROM benchmark_runs {w}", params).fetchone()[0]
+                raw_rows = con.execute(
+                    f"""
+                    SELECT id, ts, round_num, label, num_games, initial_em, has_e2,
+                           mean_6t_dmg, median_6t_dmg, p90_6t_dmg, mean_hits, forbidden_per_game
+                    FROM benchmark_runs {w}
+                    ORDER BY id DESC LIMIT ? OFFSET ?
+                    """,
+                    [*params, lim, off],
+                ).fetchall()
+                rows = [
+                    {
+                        "id": r[0], "ts": r[1], "round_num": r[2], "label": r[3],
+                        "num_games": r[4], "initial_em": r[5], "has_e2": bool(r[6]),
+                        "mean_6t_dmg": round(r[7], 1), "median_6t_dmg": round(r[8], 1),
+                        "p90_6t_dmg": round(r[9], 1), "mean_hits": round(r[10], 2),
+                        "forbidden_per_game": round(r[11], 2),
+                    }
+                    for r in raw_rows
+                ]
+                return {"table": table, "total": int(total), "rows": rows}
+
+            if table == "configs_meta":
+                total = con.execute("SELECT COUNT(*) FROM configs_meta").fetchone()[0]
+                raw_rows = con.execute(
+                    """
+                    SELECT cfg_sig,
+                           initial_em,
+                           has_e2,
+                           has_mirror,
+                           base_tent,
+                           tent_bonus,
+                           horizon_turns,
+                           w_dmg,
+                           w_hits
+                    FROM configs_meta LIMIT ?
+                    OFFSET ?
+                    """,
+                    (lim, off),
+                ).fetchall()
+                rows = [
+                    {
+                        "cfg_sig": r[0], "initial_em": r[1], "has_e2": bool(r[2]),
+                        "has_mirror": bool(r[3]), "base_tent": r[4],
+                        "tent_bonus_pct": round(r[5] * 100, 1), "horizon_turns": r[6],
+                        "w_dmg": r[7], "w_hits": r[8],
+                    }
+                    for r in raw_rows
+                ]
+                return {"table": table, "total": int(total), "rows": rows}
+
+        raise ValueError(f"Unsupported table '{table}'")
+
+    def delete_cache_row(self, zobrist_hex: str, cfg_sig: str) -> bool:
+        with self._connect() as con:
+            cur = con.execute(
+                "DELETE FROM cache WHERE zobrist_hex = ? AND cfg_sig = ?",
+                (zobrist_hex, cfg_sig),
+            )
+            con.execute(
+                "DELETE FROM state_meta WHERE zobrist_hex = ? AND cfg_sig = ?",
+                (zobrist_hex, cfg_sig),
+            )
+            return cur.rowcount > 0
+
+    def clear_replay_checkpoints(self) -> int:
+        deleted = 0
+        for t in range(1, 7):
+            p = self.db_path.parent / f"ckpt_turn{t}.npz"
+            if p.exists():
+                p.unlink()
+                deleted += 1
+        return deleted
 
     def purge_stale_cache(self) -> int:
         with self._connect() as con:
@@ -441,7 +623,12 @@ class KnowledgeCache:
         finally:
             con.close()
 
-    def get_analytics_summary(self, model_path: Path = VALUE_MODEL_PATH, e2_filter: str = "all") -> dict:
+    def get_analytics_summary(
+            self,
+            model_path: Path = VALUE_MODEL_PATH,
+            e2_filter: str = "all",
+            turn_filter: str = "all",
+    ) -> dict:
         with self._connect() as con:
             total_cached = con.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
             stale_cached = con.execute("SELECT COUNT(*) FROM cache WHERE engine_version < ?", (ENGINE_VERSION,)).fetchone()[0]
@@ -465,20 +652,26 @@ class KnowledgeCache:
                 """
             ).fetchall()
 
-            where_e2 = ""
+            clauses = []
+            params: list = []
             if e2_filter == "e2":
-                where_e2 = "WHERE cm.has_e2 = 1"
+                clauses.append("cm.has_e2 = 1")
             elif e2_filter == "no_e2":
-                where_e2 = "WHERE cm.has_e2 = 0"
+                clauses.append("cm.has_e2 = 0")
+            if turn_filter in ("1", "2", "3", "4", "5", "6"):
+                clauses.append("c.turn = ?")
+                params.append(int(turn_filter))
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
 
             cache_rows = con.execute(
                 f"""
-                SELECT c.turn, c.ranked_json, COALESCE(sm.etched_memory, cm.initial_em, -1) AS em
-                FROM cache c
-                LEFT JOIN state_meta sm ON c.zobrist_hex = sm.zobrist_hex AND c.cfg_sig = sm.cfg_sig
-                LEFT JOIN configs_meta cm ON c.cfg_sig = cm.cfg_sig
-                {where_e2}
-                """
+                            SELECT c.turn, c.ranked_json, COALESCE(sm.etched_memory, cm.initial_em, -1) AS em
+                            FROM cache c
+                            LEFT JOIN state_meta sm ON c.zobrist_hex = sm.zobrist_hex AND c.cfg_sig = sm.cfg_sig
+                            LEFT JOIN configs_meta cm ON c.cfg_sig = cm.cfg_sig
+                            {where_sql}
+                            """,
+                params,
             ).fetchall()
 
         bellman_by_turn: dict[str, int] = {}
