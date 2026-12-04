@@ -76,6 +76,7 @@ PYBIND11_MODULE(gtulu_cpp, m) {
         .def("total_hand_runes", &GameState::total_hand_runes)
         .def("total_asterisms_conserved", &GameState::total_asterisms_conserved)
         .def("zobrist_hash", [](const GameState& s) { return zobrist().hash(s); })
+        .def("__eq__", [](const GameState& a, const GameState& b) { return a == b; })
         .def("copy", [](const GameState& s) { return s; });
 
     py::class_<ObjectiveSpec>(m, "ObjectiveSpec")

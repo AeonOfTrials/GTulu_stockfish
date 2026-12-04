@@ -175,6 +175,7 @@ void draw_asterisms(GameState& s, int count, std::mt19937_64& rng) {
     }
 }
 
+
 void apply_manual_draw(GameState& s, const std::vector<uint8_t>& drawn_cards) {
     std::array<uint8_t, NUM_CARD_TYPES> req{};
     for (uint8_t c : drawn_cards) {
@@ -182,45 +183,48 @@ void apply_manual_draw(GameState& s, const std::vector<uint8_t>& drawn_cards) {
         ++req[c];
     }
 
-    uint32_t draw_rem = s.total_draw();
-    uint32_t needed = static_cast<uint32_t>(drawn_cards.size());
+    // Transactional (TX-1): validation and the reshuffle run on local copies and are committed
+    // only at the very end, so a rejected draw never leaves `s` half-updated.
+    auto draw = s.draw_hist;
+    auto discard = s.discard_hist;
+    auto hand = s.hand_ast;
 
-    if (draw_rem >= needed) {
+    uint32_t draw_rem = 0;
+    for (uint8_t v : draw) draw_rem += v;
+    const bool reshuffle = draw_rem < static_cast<uint32_t>(drawn_cards.size());
+
+    if (reshuffle) {
+        // Every card still in the draw pile must be part of this draw before the discard pile is shuffled in.
         for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            if (req[c] > s.draw_hist[c]) {
-                throw std::runtime_error("Manual draw card unavailable in draw_hist: " + card_to_str(static_cast<uint8_t>(c)));
-            }
-        }
-        for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            s.draw_hist[c] -= req[c];
-            s.hand_ast[c] += req[c];
-        }
-    } else {
-        // Every remaining card in draw_hist must be included in drawn_cards before reshuffle
-        for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            if (s.draw_hist[c] > req[c]) {
+            if (draw[c] > req[c]) {
                 throw std::runtime_error("Reshuffle mismatch: remaining draw_hist card missing from drawn_cards: " + card_to_str(static_cast<uint8_t>(c)));
             }
         }
         for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            req[c] -= s.draw_hist[c];
-            s.hand_ast[c] += s.draw_hist[c];
-            s.draw_hist[c] = 0;
+            req[c] = static_cast<uint8_t>(req[c] - draw[c]);
+            hand[c] = static_cast<uint8_t>(hand[c] + draw[c]);
+            draw[c] = 0;
         }
-        // Reshuffle discard into draw
-        s.draw_hist = s.discard_hist;
-        s.discard_hist.fill(0);
+        draw = discard;
+        discard.fill(0);
+    }
 
-        for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            if (req[c] > s.draw_hist[c]) {
-                throw std::runtime_error("Post-reshuffle card unavailable in discard_hist: " + card_to_str(static_cast<uint8_t>(c)));
-            }
-        }
-        for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            s.draw_hist[c] -= req[c];
-            s.hand_ast[c] += req[c];
+    for (int c = 0; c < NUM_CARD_TYPES; ++c) {
+        if (req[c] > draw[c]) {
+            throw std::runtime_error(
+                std::string(reshuffle ? "Post-reshuffle card unavailable in discard_hist: "
+                                      : "Manual draw card unavailable in draw_hist: ") +
+                card_to_str(static_cast<uint8_t>(c)));
         }
     }
+    for (int c = 0; c < NUM_CARD_TYPES; ++c) {
+        draw[c] = static_cast<uint8_t>(draw[c] - req[c]);
+        hand[c] = static_cast<uint8_t>(hand[c] + req[c]);
+    }
+
+    s.draw_hist = draw;
+    s.discard_hist = discard;
+    s.hand_ast = hand;
 }
 
 void start_turn_rng(GameState& s, std::mt19937_64& rng) {
@@ -236,9 +240,9 @@ void start_turn_rng(GameState& s, std::mt19937_64& rng) {
 
 void start_turn_manual(GameState& s, const std::array<uint8_t, 4>& ast_cards, Rune r0, Rune r1) {
     if (s.turn > 6) throw std::runtime_error("Special form already ended (turn > 6)");
+    apply_manual_draw(s, {ast_cards[0], ast_cards[1], ast_cards[2], ast_cards[3]});   // throws before mutating
     s.asterisms_played_this_turn = 0;
     s.e2_used_this_turn = false;
-    apply_manual_draw(s, {ast_cards[0], ast_cards[1], ast_cards[2], ast_cards[3]});
     ++s.hand_rune_5[static_cast<uint8_t>(r0)];
     ++s.hand_rune_5[static_cast<uint8_t>(r1)];
 }
@@ -417,14 +421,25 @@ void apply_alter_rng(GameState& s, std::mt19937_64& rng) {
     s.hand_ast = next;
 }
 
+
 void apply_alter_manual(GameState& s, const std::array<uint8_t, NUM_CARD_TYPES>& new_hand_ast) {
-    // Validate total hand count and brilliance totals remain identical while no card stays on same set?
-    // Actually validate brilliance totals match; user could theoretically observe exact output.
+    // Alter sends every Asterism in hand to a *different* Set and keeps its Brilliance (TX-1).
+    // For the T cards of one Brilliance an outcome is reachable iff the totals match and no Set
+    // ends up with more cards than the other two Sets held before:  new_s <= T - old_s.
     for (int b = 0; b < NUM_BRILLIANCE; ++b) {
-        uint32_t old_b = s.hand_ast[b] + s.hand_ast[5 + b] + s.hand_ast[10 + b];
-        uint32_t new_b = new_hand_ast[b] + new_hand_ast[5 + b] + new_hand_ast[10 + b];
-        if (old_b != new_b) {
+        uint32_t total_old = 0, total_new = 0;
+        for (int st = 0; st < NUM_SETS; ++st) {
+            total_old += s.hand_ast[st * 5 + b];
+            total_new += new_hand_ast[st * 5 + b];
+        }
+        if (total_old != total_new) {
             throw std::runtime_error("Alter manual outcome must preserve Brilliance counts");
+        }
+        for (int st = 0; st < NUM_SETS; ++st) {
+            if (new_hand_ast[st * 5 + b] > total_old - s.hand_ast[st * 5 + b]) {
+                throw std::runtime_error("Alter manual outcome keeps a card in its original Set (Brilliance " +
+                                         std::to_string(b + 1) + ")");
+            }
         }
     }
     s.hand_ast = new_hand_ast;

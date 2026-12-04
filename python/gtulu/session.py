@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import threading
@@ -27,6 +28,29 @@ def _res_to_ranked(res: g.SearchResult) -> list[dict]:
         }
         for ae in res.ranked_actions
     ]
+
+
+VALID_PHASES = frozenset({
+    "awaiting_turn_draw", "ready", "awaiting_herald", "awaiting_beckon",
+    "awaiting_expand", "awaiting_alter", "awaiting_recast", "finished",
+})
+
+
+def check_state_invariants(s: g.GameState, cfg: g.Config, phase: str) -> None:
+    """Reject impossible states (hand-edited / corrupted save files) before they reach the engine."""
+    if phase not in VALID_PHASES:
+        raise ValueError(f"Unknown phase '{phase}'")
+    if not 1 <= int(s.turn) <= 7:
+        raise ValueError(f"Turn must be 1..7 (got {int(s.turn)})")
+    if int(s.max_etched_memory) != int(cfg.resolved_max_em()):
+        raise ValueError("Etched Memory cap does not match the configuration (Mirror / initial EM)")
+    if int(s.etched_memory) > int(s.max_etched_memory):
+        raise ValueError(f"Etched Memory {int(s.etched_memory)} exceeds the cap {int(s.max_etched_memory)}")
+    if int(s.orbit_len) > 3:
+        raise ValueError("Orbit cannot hold more than 3 Asterisms")
+    total = int(s.total_asterisms_conserved())
+    if total != 45:
+        raise ValueError(f"The Asterism deck must hold exactly 45 cards (found {total})")
 
 
 class CombatSession:
@@ -128,23 +152,39 @@ class CombatSession:
             "last_analysis": copy.deepcopy(self.last_analysis),
         })
 
+    def _restore(self, snap: dict) -> None:
+        self.state = snap["state"]
+        self.phase = snap["phase"]
+        self.pending_meta = snap["pending_meta"]
+        self.total_dmg = snap["total_dmg"]
+        self.total_hits = snap["total_hits"]
+        self.total_shield = snap["total_shield"]
+        self.total_atk_red = snap["total_atk_red"]
+        self.forbidden_count = snap["forbidden_count"]
+        self.turn_dmg = snap["turn_dmg"]
+        self.turn_log = snap["turn_log"]
+        self.last_analysis = snap["last_analysis"]
+
+    @contextlib.contextmanager
+    def _txn(self):
+        """Run one mutation as a transaction (call with self.lock held).
+
+        Pushes an undo snapshot; if the body raises, the session is restored from that snapshot and the
+        snapshot is dropped, so a rejected input leaves no trace (state, log and undo stack are unchanged).
+        """
+        self._push_undo()
+        try:
+            yield
+        except BaseException:
+            self._restore(self._undo_stack.pop())
+            raise
+
     def undo(self) -> bool:
         self.stop_background_search()
         with self.lock:
             if not self._undo_stack:
                 return False
-            snap = self._undo_stack.pop()
-            self.state = snap["state"]
-            self.phase = snap["phase"]
-            self.pending_meta = snap["pending_meta"]
-            self.total_dmg = snap["total_dmg"]
-            self.total_hits = snap["total_hits"]
-            self.total_shield = snap["total_shield"]
-            self.total_atk_red = snap["total_atk_red"]
-            self.forbidden_count = snap["forbidden_count"]
-            self.turn_dmg = snap["turn_dmg"]
-            self.turn_log = snap["turn_log"]
-            self.last_analysis = snap["last_analysis"]
+            self._restore(self._undo_stack.pop())
             return True
 
     def new_combat(
@@ -203,11 +243,11 @@ class CombatSession:
             cards = [g.str_to_card(c) for c in card_codes]
             r0 = g.str_to_rune(r0_code)
             r1 = g.str_to_rune(r1_code)
-            self._push_undo()
-            self.turn_dmg = 0.0
-            g.start_turn_manual(self.state, cards, r0, r1)
-            self.phase = "ready"
-            self.last_analysis = None
+            with self._txn():
+                self.turn_dmg = 0.0
+                g.start_turn_manual(self.state, cards, r0, r1)
+                self.phase = "ready"
+                self.last_analysis = None
 
     def play_action(self, action_str: str) -> dict:
         self.stop_background_search()
@@ -215,65 +255,65 @@ class CombatSession:
             if self.phase != "ready":
                 raise RuntimeError(f"Cannot play action in phase={self.phase}")
             atype, param = parse_action_code(action_str)
-            self._push_undo()
-            self.last_analysis = None
+            with self._txn():
+                self.last_analysis = None
 
-            if atype == g.ActionType.PlayAsterism:
-                cur_t = int(self.state.turn)
-                sr = g.play_asterism(self.state, self.cfg, param)
-                self.total_dmg += sr.total_dmg()
-                self.turn_dmg += sr.total_dmg()
-                self.total_shield += sr.shield_gained
-                self.total_atk_red += sr.enemy_atk_red
-                self.total_hits += int(sr.stars_surge_hits)
-                if sr.is_forbidden:
-                    self.forbidden_count += 1
+                if atype == g.ActionType.PlayAsterism:
+                    cur_t = int(self.state.turn)
+                    sr = g.play_asterism(self.state, self.cfg, param)
+                    self.total_dmg += sr.total_dmg()
+                    self.turn_dmg += sr.total_dmg()
+                    self.total_shield += sr.shield_gained
+                    self.total_atk_red += sr.enemy_atk_red
+                    self.total_hits += int(sr.stars_surge_hits)
+                    if sr.is_forbidden:
+                        self.forbidden_count += 1
+                    self.turn_log.append({
+                        "turn": cur_t,
+                        "event": f"PLAY {g.card_to_str(param)}",
+                        "dmg": round(sr.total_dmg(), 2),
+                        "hits": int(sr.stars_surge_hits),
+                        "forbidden": bool(sr.is_forbidden),
+                    })
+                    if sr.turn_ended:
+                        self.phase = "finished" if self.state.turn > self.horizon_turns else "awaiting_turn_draw"
+                    return {"turn_ended": sr.turn_ended, "hits": int(sr.stars_surge_hits), "dmg": sr.total_dmg(), "phase": self.phase}
+
+                tier = 0 if atype == g.ActionType.PlayRune0 else 5
+                rune = g.Rune(param)
+                g.pay_rune(self.state, rune, tier)
                 self.turn_log.append({
-                    "turn": cur_t,
-                    "event": f"PLAY {g.card_to_str(param)}",
-                    "dmg": round(sr.total_dmg(), 2),
-                    "hits": int(sr.stars_surge_hits),
-                    "forbidden": bool(sr.is_forbidden),
+                    "turn": int(self.state.turn),
+                    "event": f"RUNE {g.rune_to_str(rune)}" + ("(0)" if tier == 0 else ""),
+                    "dmg": 0.0,
+                    "hits": 0,
                 })
-                if sr.turn_ended:
-                    self.phase = "finished" if self.state.turn > self.horizon_turns else "awaiting_turn_draw"
-                return {"turn_ended": sr.turn_ended, "hits": int(sr.stars_surge_hits), "dmg": sr.total_dmg(), "phase": self.phase}
 
-            tier = 0 if atype == g.ActionType.PlayRune0 else 5
-            rune = g.Rune(param)
-            g.pay_rune(self.state, rune, tier)
-            self.turn_log.append({
-                "turn": int(self.state.turn),
-                "event": f"RUNE {g.rune_to_str(rune)}" + ("(0)" if tier == 0 else ""),
-                "dmg": 0.0,
-                "hits": 0,
-            })
-
-            if rune == g.Rune.Gleam:
-                g.apply_gleam(self.state)
-                self.phase = "ready"
-            elif rune == g.Rune.Dim:
-                g.apply_dim(self.state)
-                self.phase = "ready"
-            elif rune == g.Rune.Herald:
-                self.phase = "awaiting_herald"
-                self.pending_meta = {"options": [], "ranked": []}
-            elif rune == g.Rune.Beckon:
-                self.phase = "awaiting_beckon"
-            elif rune == g.Rune.Expand:
-                self.phase = "awaiting_expand"
-            elif rune == g.Rune.Alter:
-                self.phase = "awaiting_alter"
-                hand_list = []
-                for cid in range(15):
-                    for _ in range(self.state.hand_ast[cid]):
-                        hand_list.append(g.card_to_str(cid))
-                self.pending_meta = {"source_cards": hand_list}
-            elif rune == g.Rune.Recast:
-                aftershock = g.clear_for_recast_before_refill(self.state)
-                self.phase = "awaiting_recast"
-                self.pending_meta = {"aftershock_em": int(aftershock)}
-            return {"phase": self.phase}
+                if rune == g.Rune.Gleam:
+                    g.apply_gleam(self.state)
+                    self.phase = "ready"
+                elif rune == g.Rune.Dim:
+                    g.apply_dim(self.state)
+                    self.phase = "ready"
+                elif rune == g.Rune.Herald:
+                    self.phase = "awaiting_herald"
+                    self.pending_meta = {"options": [], "ranked": []}
+                elif rune == g.Rune.Beckon:
+                    self.phase = "awaiting_beckon"
+                elif rune == g.Rune.Expand:
+                    self.phase = "awaiting_expand"
+                elif rune == g.Rune.Alter:
+                    self.phase = "awaiting_alter"
+                    hand_list = []
+                    for cid in range(15):
+                        for _ in range(self.state.hand_ast[cid]):
+                            hand_list.append(g.card_to_str(cid))
+                    self.pending_meta = {"source_cards": hand_list}
+                elif rune == g.Rune.Recast:
+                    aftershock = g.clear_for_recast_before_refill(self.state)
+                    self.phase = "awaiting_recast"
+                    self.pending_meta = {"aftershock_em": int(aftershock)}
+                return {"phase": self.phase}
 
     def rank_herald_options(self, opt_codes: list[str]) -> list[dict]:
         self.stop_background_search()
@@ -312,12 +352,12 @@ class CombatSession:
         with self.lock:
             if self.phase != "awaiting_herald":
                 raise RuntimeError("Not awaiting Herald")
-            self._push_undo()
-            g.apply_herald_choice(self.state, r)
-            self.turn_log.append({"turn": int(self.state.turn), "event": f"HERALD PICK -> {g.rune_to_str(r)}(0)", "dmg": 0.0, "hits": 0})
-            self.phase = "ready"
-            self.pending_meta = {}
-            self.last_analysis = None
+            with self._txn():
+                g.apply_herald_choice(self.state, r)
+                self.turn_log.append({"turn": int(self.state.turn), "event": f"HERALD PICK -> {g.rune_to_str(r)}(0)", "dmg": 0.0, "hits": 0})
+                self.phase = "ready"
+                self.pending_meta = {}
+                self.last_analysis = None
 
     def resolve_beckon(self, card_codes: list[str]) -> None:
         self.stop_background_search()
@@ -327,11 +367,11 @@ class CombatSession:
         with self.lock:
             if self.phase != "awaiting_beckon":
                 raise RuntimeError("Not awaiting Beckon")
-            self._push_undo()
-            g.apply_manual_draw(self.state, cards)
-            self.phase = "ready"
-            self.pending_meta = {}
-            self.last_analysis = None
+            with self._txn():
+                g.apply_manual_draw(self.state, cards)
+                self.phase = "ready"
+                self.pending_meta = {}
+                self.last_analysis = None
 
     def resolve_expand(self, rune_codes: list[str]) -> None:
         self.stop_background_search()
@@ -341,11 +381,11 @@ class CombatSession:
         with self.lock:
             if self.phase != "awaiting_expand":
                 raise RuntimeError("Not awaiting Expand")
-            self._push_undo()
-            g.apply_expand_manual(self.state, runes)
-            self.phase = "ready"
-            self.pending_meta = {}
-            self.last_analysis = None
+            with self._txn():
+                g.apply_expand_manual(self.state, runes)
+                self.phase = "ready"
+                self.pending_meta = {}
+                self.last_analysis = None
 
     def resolve_alter(self, new_card_codes: list[str]) -> None:
         self.stop_background_search()
@@ -355,11 +395,11 @@ class CombatSession:
         with self.lock:
             if self.phase != "awaiting_alter":
                 raise RuntimeError("Not awaiting Alter")
-            self._push_undo()
-            g.apply_alter_manual(self.state, hist)
-            self.phase = "ready"
-            self.pending_meta = {}
-            self.last_analysis = None
+            with self._txn():
+                g.apply_alter_manual(self.state, hist)
+                self.phase = "ready"
+                self.pending_meta = {}
+                self.last_analysis = None
 
     def resolve_recast(self, card_codes: list[str], r0_code: str, r1_code: str) -> None:
         self.stop_background_search()
@@ -373,11 +413,11 @@ class CombatSession:
         with self.lock:
             if self.phase != "awaiting_recast":
                 raise RuntimeError("Not awaiting Recast")
-            self._push_undo()
-            g.apply_recast_manual(self.state, cards, r0, r1)
-            self.phase = "ready"
-            self.pending_meta = {}
-            self.last_analysis = None
+            with self._txn():
+                g.apply_recast_manual(self.state, cards, r0, r1)
+                self.phase = "ready"
+                self.pending_meta = {}
+                self.last_analysis = None
 
     def start_background_analysis(self, time_limit_ms: int | None = None, bypass_cache: bool = False) -> dict:
         self.stop_background_search()
@@ -562,45 +602,64 @@ class CombatSession:
     def import_json(self, raw_json: str) -> None:
         self.stop_background_search()
         data = json.loads(raw_json)
+
+        # Parse and validate everything into locals first; the session is only touched once all of it is valid.
+        cfg = g.Config()
+        for k, v in data["cfg"].items():
+            setattr(cfg, k, v)
+        mode = data.get("mode", "dmg")
+        horizon_turns = int(data.get("horizon_turns", 6))
+        custom_weights = data.get("custom_weights", {})
+        time_limit_ms = int(data.get("time_limit_ms", 2500))
+        phase = data["phase"]
+        pending_meta = data.get("pending_meta", {})
+
+        sd = data["state"]
+        s = g.GameState()
+        s.turn = sd["turn"]
+        s.etched_memory = sd["etched_memory"]
+        s.max_etched_memory = sd["max_etched_memory"]
+        s.asterisms_played_this_turn = sd["asterisms_played_this_turn"]
+        s.has_e2 = sd["has_e2"]
+        s.e2_used_this_turn = sd["e2_used_this_turn"]
+        s.stars_surge_stacks = sd["stars_surge_stacks"]
+        s.tentacle_pips = sd["tentacle_pips"]
+        s.draw_hist = sd["draw_hist"]
+        s.discard_hist = sd["discard_hist"]
+        s.hand_ast = sd["hand_ast"]
+        s.hand_rune_5 = sd["hand_rune_5"]
+        s.hand_rune_0 = sd["hand_rune_0"]
+        s.orbit_len = sd["orbit_len"]
+        s.orbit_cards = sd["orbit_cards"]
+        check_state_invariants(s, cfg, phase)
+
+        tot = data["totals"]
+        totals = {
+            "total_dmg": tot["total_dmg"],
+            "total_hits": tot["total_hits"],
+            "total_shield": tot["total_shield"],
+            "total_atk_red": tot["total_atk_red"],
+            "forbidden_count": tot["forbidden_count"],
+            "turn_dmg": tot["turn_dmg"],
+            "turn_log": tot["turn_log"],
+        }
+
         with self.lock:
-            c = data["cfg"]
-            self.cfg = g.Config()
-            for k, v in c.items():
-                setattr(self.cfg, k, v)
-            self.mode = data.get("mode", "dmg")
-            self.horizon_turns = int(data.get("horizon_turns", 6))
-            self.custom_weights = data.get("custom_weights", {})
-            self.time_limit_ms = int(data.get("time_limit_ms", 2500))
-            self.phase = data["phase"]
-            self.pending_meta = data.get("pending_meta", {})
-
-            sd = data["state"]
-            s = g.GameState()
-            s.turn = sd["turn"]
-            s.etched_memory = sd["etched_memory"]
-            s.max_etched_memory = sd["max_etched_memory"]
-            s.asterisms_played_this_turn = sd["asterisms_played_this_turn"]
-            s.has_e2 = sd["has_e2"]
-            s.e2_used_this_turn = sd["e2_used_this_turn"]
-            s.stars_surge_stacks = sd["stars_surge_stacks"]
-            s.tentacle_pips = sd["tentacle_pips"]
-            s.draw_hist = sd["draw_hist"]
-            s.discard_hist = sd["discard_hist"]
-            s.hand_ast = sd["hand_ast"]
-            s.hand_rune_5 = sd["hand_rune_5"]
-            s.hand_rune_0 = sd["hand_rune_0"]
-            s.orbit_len = sd["orbit_len"]
-            s.orbit_cards = sd["orbit_cards"]
+            self.cfg = cfg
+            self.mode = mode
+            self.horizon_turns = horizon_turns
+            self.custom_weights = custom_weights
+            self.time_limit_ms = time_limit_ms
+            self.phase = phase
+            self.pending_meta = pending_meta
             self.state = s
-
-            tot = data["totals"]
-            self.total_dmg = tot["total_dmg"]
-            self.total_hits = tot["total_hits"]
-            self.total_shield = tot["total_shield"]
-            self.total_atk_red = tot["total_atk_red"]
-            self.forbidden_count = tot["forbidden_count"]
-            self.turn_dmg = tot["turn_dmg"]
-            self.turn_log = tot["turn_log"]
+            self.total_dmg = totals["total_dmg"]
+            self.total_hits = totals["total_hits"]
+            self.total_shield = totals["total_shield"]
+            self.total_atk_red = totals["total_atk_red"]
+            self.forbidden_count = totals["forbidden_count"]
+            self.turn_dmg = totals["turn_dmg"]
+            self.turn_log = totals["turn_log"]
             self.last_analysis = None
             self._undo_stack.clear()
 
