@@ -1,4 +1,5 @@
 let trainPollTimer = null;
+let trLastLogsOpen = false;
 
 function initDeadlineInput() {
   const el = document.getElementById('trUntil');
@@ -6,6 +7,46 @@ function initDeadlineInput() {
     const d = new Date(Date.now() + 8 * 3600 * 1000);
     el.value = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
+  updateTrainPreview();
+}
+
+function updateTrainPreview() {
+  const until = document.getElementById('trUntil').value.trim();
+  const th = document.getElementById('trThreads').value.trim();
+  const pri = document.getElementById('trPriority').value;
+  const brE = document.getElementById('trBreakEvery').value || '60';
+  const brL = document.getElementById('trBreakLen').value || '5';
+  const thLabel = th ? `${th} thread(s)` : (until ? 'All CPU cores (auto)' : '2 threads');
+  const priLabel = pri || (until ? 'normal' : 'below_normal');
+  const modeTxt = until ? `Continuous rounds until ${until}` : 'Single-round training';
+  document.getElementById('trPreviewText').textContent =
+      `${modeTxt} • ${thLabel} (${priLabel}) • ${brL}m break every ${brE}m`;
+}
+
+function toggleLastTrainLogs() {
+  trLastLogsOpen = !trLastLogsOpen;
+  document.getElementById('trLastLogsWrap').style.display = trLastLogsOpen ? 'block' : 'none';
+}
+
+function formatSec(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function renderColoredLogs(el, lines) {
+  el.innerHTML = lines.map(line => {
+    const esc = escapeHtml(line);
+    const low = line.toLowerCase();
+    if (low.includes('error') || low.includes('traceback') || low.includes('exception')) {
+      return `<div class="log-line-err">${esc}</div>`;
+    }
+    if (line.includes('[Break]')) return `<div class="log-line-brk">${esc}</div>`;
+    if (line.includes('[Benchmark')) return `<div class="log-line-bmk">${esc}</div>`;
+    if (line.includes('[Offline') || line.includes('[Campaign]')) return `<div class="log-line-off">${esc}</div>`;
+    return `<div>${esc}</div>`;
+  }).join('');
+  el.scrollTop = el.scrollHeight;
 }
 
 async function startTraining() {
@@ -32,30 +73,85 @@ async function sendTrainCmd(cmd) {
 }
 
 async function pollTrainingStatus() {
+  const t0 = performance.now();
   const st = await api('/api/train/status');
+  const latencyMs = Math.round(performance.now() - t0);
   const running = st.running;
-  document.getElementById('trStartBtn').disabled = running;
-  document.getElementById('trStopBtn').disabled = !running;
-  document.getElementById('trSkipBtn').disabled = !(running && st.meta && st.meta.phase === 'breaking');
+
+  document.getElementById('trSetupView').style.display = running ? 'none' : 'block';
+  document.getElementById('trMissionView').style.display = running ? 'flex' : 'none';
   document.getElementById('trainHeaderBadge').style.display = running ? 'inline-block' : 'none';
 
-  const m = st.meta || {};
-  document.getElementById('trStatusLine').textContent = running
-    ? `Running | Round ${m.round || 1} | Phase: ${m.phase || 'active'} ${m.turn ? '(T' + m.turn + ')' : ''} ${m.break_remaining_sec ? '(Break: ' + m.break_remaining_sec + 's left)' : ''} | Threads: ${m.threads || '-'} (${m.priority || '-'})`
-    : `Idle${st.exit_code !== null ? ' (last exit code=' + st.exit_code + ')' : ''}`;
-
-  const con = document.getElementById('trConsole');
-  if (st.logs && st.logs.length) {
-    con.textContent = st.logs.join('\n');
-    con.scrollTop = con.scrollHeight;
+  const logs = st.logs || [];
+  if (!running) {
+    if (logs.length) {
+      document.getElementById('trShowLastLogBtn').style.display = 'inline-block';
+      renderColoredLogs(document.getElementById('trLastConsole'), logs);
+    }
+    if (trainPollTimer) {
+      clearInterval(trainPollTimer);
+      trainPollTimer = null;
+      api('/api/reload_model', {}).catch(() => {
+      });
+    }
+    return;
   }
 
-  if (running && !trainPollTimer) {
+  const m = st.meta || {};
+  const cfg = st.config || {};
+  const met = st.metrics || {};
+
+  // Top floating pill
+  const isBreak = m.phase === 'breaking';
+  document.getElementById('trLiveBadge').textContent = isBreak ? '⏸ COOLING BREAK' : '● TRAINING';
+  document.getElementById('trLiveBadge').className = 'badge ' + (isBreak ? 'warn' : 'live');
+  document.getElementById('trLivePhaseText').textContent = isBreak
+      ? `Cooling Break (${m.break_remaining_sec || 0}s left)`
+      : `Round ${m.round || 1} • ${m.phase || 'active'}${m.turn ? ' (Turn ' + m.turn + '/6)' : ''}`;
+  document.getElementById('trElapsedText').textContent = `Elapsed ${formatSec(met.elapsed_sec)}`;
+  document.getElementById('trSkipBtn').disabled = !isBreak;
+  applyBgRenderState();
+
+  // Bottom-Left: Config Summary
+  document.getElementById('trActiveCfgBox').innerHTML = [
+    ['Deadline', cfg.until || 'Single Round'],
+    ['Threads', `${cfg.threads || '-'} (${cfg.priority || '-'})`],
+    ['Games / Round', cfg.games || '-'],
+    ['Samples / Turn', cfg.samples_per_turn || '-'],
+    ['Draws / State', cfg.draws || '-'],
+    ['Book Hands', cfg.opening_hands || '-'],
+    ['Cooling Break', `${cfg.break_mins || 5}m / ${cfg.break_every_min || 60}m`],
+    ['Worker PID', cfg.pid || '-'],
+  ].map(([k, v]) => `<div class="tr-kv-row"><span>${k}</span><b>${escapeHtml(String(v))}</b></div>`).join('');
+
+  // Bottom-Center: Terminal
+  document.getElementById('trLogCount').textContent = `${logs.length} lines`;
+  renderColoredLogs(document.getElementById('trConsole'), logs);
+
+  // Bottom-Right: System Utility Monitor
+  const cpuPct = met.cpu_pct !== null && met.cpu_pct !== undefined ? met.cpu_pct : null;
+  document.getElementById('trCpuTxt').textContent = cpuPct !== null ? `${cpuPct}% (${met.cpu_cores} cores)` : 'Sampling...';
+  document.getElementById('trCpuBar').style.width = `${cpuPct || 0}%`;
+
+  const ramPct = met.sys_ram_pct !== null && met.sys_ram_pct !== undefined ? met.sys_ram_pct : null;
+  document.getElementById('trRamTxt').textContent = ramPct !== null ? `${ramPct}% (${met.sys_ram_used_gb}/${met.sys_ram_total_gb} GB)` : '—';
+  document.getElementById('trRamBar').style.width = `${ramPct || 0}%`;
+
+  document.getElementById('trProcRamTxt').textContent = met.proc_ram_mb !== null && met.proc_ram_mb !== undefined ? `${met.proc_ram_mb} MB` : '— MB';
+  document.getElementById('trLatencyTxt').textContent = `${latencyMs} ms`;
+  document.getElementById('trErrCountTxt').textContent = String(met.error_count || 0);
+
+  const errBox = document.getElementById('trErrBox');
+  if (met.recent_errors && met.recent_errors.length) {
+    errBox.classList.add('has-err');
+    errBox.textContent = met.recent_errors.join('\n');
+  } else {
+    errBox.classList.remove('has-err');
+    errBox.textContent = 'No runtime errors detected.';
+  }
+
+  if (!trainPollTimer) {
     trainPollTimer = setInterval(pollTrainingStatus, 1000);
-  } else if (!running && trainPollTimer) {
-    clearInterval(trainPollTimer);
-    trainPollTimer = null;
-    api('/api/reload_model', {}).catch(() => {});
   }
 }
 

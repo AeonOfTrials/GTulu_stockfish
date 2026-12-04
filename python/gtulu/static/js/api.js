@@ -49,6 +49,7 @@ let customIcons = {};
 let customIconsDir = 'assets/icons';
 let currentView = 'hub';
 let bgFiles = [], bgIdx = -1, bgActiveSlot = 0, bgDirPath = '', bgTimerHandle = null;
+let bgRenderEnabled = (localStorage.getItem('gtulu_bg_render') !== '0');
 let versionInfoCache = null;
 
 function iconHtml(key, extraClass = '') {
@@ -102,20 +103,53 @@ async function initIcons() {
   } catch (e) {}
 }
 
+function applyBgRenderState() {
+  const a = document.getElementById('bgA');
+  const b = document.getElementById('bgB');
+  const scrim = document.querySelector('.bg-scrim');
+  if (a) a.style.display = bgRenderEnabled ? 'block' : 'none';
+  if (b) b.style.display = bgRenderEnabled ? 'block' : 'none';
+  if (scrim) scrim.style.backdropFilter = bgRenderEnabled ? '' : 'none';
+
+  const label = bgRenderEnabled ? 'BG: On' : 'BG: Off';
+  const hdrBtn = document.getElementById('bgRenderToggleBtn');
+  const trBtn = document.getElementById('trBgToggleBtn');
+  if (hdrBtn) hdrBtn.textContent = label;
+  if (trBtn) trBtn.textContent = label;
+}
+
+function toggleBackgroundRender() {
+  bgRenderEnabled = !bgRenderEnabled;
+  localStorage.setItem('gtulu_bg_render', bgRenderEnabled ? '1' : '0');
+  applyBgRenderState();
+  if (bgRenderEnabled) {
+    const savedSec = localStorage.getItem('gtulu_bg_sec') || '45';
+    setBgTimer(savedSec);
+    if (bgIdx < 0 && bgFiles.length > 0) nextBackground(true);
+  } else if (bgTimerHandle) {
+    clearInterval(bgTimerHandle);
+    bgTimerHandle = null;
+  }
+}
+
 async function initBackgrounds() {
   try {
     const info = await api('/api/backgrounds');
     bgFiles = info.files || [];
     bgDirPath = info.dir || 'assets/backgrounds';
+    applyBgRenderState();
     if (bgFiles.length > 0) {
       document.getElementById('bgNextBtn').style.display = 'inline-block';
       document.getElementById('bgTimerWrap').style.display = 'inline-flex';
       const savedSec = localStorage.getItem('gtulu_bg_sec') || '45';
       document.getElementById('bgTimerSelect').value = savedSec;
-      nextBackground(true);
-      setBgTimer(savedSec);
+      if (bgRenderEnabled) {
+        if (bgIdx < 0 || bgIdx >= bgFiles.length) nextBackground(true);
+        setBgTimer(savedSec);
+      }
     }
-  } catch (e) {}
+  } catch (e) {
+  }
 }
 
 function setBgTimer(secStr) {
@@ -125,7 +159,7 @@ function setBgTimer(secStr) {
     bgTimerHandle = null;
   }
   const sec = parseInt(secStr, 10);
-  if (sec > 0 && bgFiles.length > 1) {
+  if (bgRenderEnabled && sec > 0 && bgFiles.length > 1) {
     bgTimerHandle = setInterval(() => nextBackground(true), sec * 1000);
   }
 }
@@ -148,6 +182,7 @@ function showBgIndex(idx) {
 
 function nextBackground(randomPick = true) {
   if (!bgFiles.length) return;
+  if (!bgRenderEnabled) return;
   if (bgFiles.length === 1) {
     showBgIndex(0);
     return;
@@ -174,6 +209,9 @@ const VIEW_TITLES = {
 function switchView(v) {
   currentView = v;
   closeSpoiler();
+  const insp = document.getElementById('dbRowInspector');
+  if (insp && v !== 'db') insp.style.display = 'none';
+
   const isHub = (v === 'hub');
   document.body.classList.toggle('in-workspace', !isHub);
   document.getElementById('workspaceBar').style.display = isHub ? 'none' : 'flex';
@@ -197,9 +235,6 @@ function switchView(v) {
   if (v === 'db') loadDbInventory();
   if (v === 'assets') loadAssetsStudio();
   if (v === 'changelog') renderChangelogPage();
-
-  const insp = document.getElementById('dbRowInspector');
-  if (insp && v !== 'db') insp.style.display = 'none';
 }
 
 function escapeHtml(str) {
@@ -222,6 +257,16 @@ function inlineMd(text) {
     return `<a href="#doc" onclick="openDocViewer('${cleanHref.replace(/'/g, '')}'); return false;">${label}</a>`;
   });
   return s;
+}
+
+function renderHighlightItem(h) {
+  if (typeof h === 'string') {
+    return `<li>${inlineMd(h)}</li>`;
+  }
+  const subs = (h.sub && h.sub.length)
+      ? `<ul>${h.sub.map(s => `<li>${inlineMd(s)}</li>`).join('')}</ul>`
+      : '';
+  return `<li>${inlineMd(h.text || '')}${subs}</li>`;
 }
 
 function renderMarkdown(md) {
@@ -312,16 +357,6 @@ async function openDocViewer(docPath = 'README.md') {
   }
 }
 
-function renderHighlightItem(h) {
-  if (typeof h === 'string') {
-    return `<li>${inlineMd(h)}</li>`;
-  }
-  const subs = (h.sub && h.sub.length)
-      ? `<ul>${h.sub.map(s => `<li>${inlineMd(s)}</li>`).join('')}</ul>`
-      : '';
-  return `<li>${inlineMd(h.text || '')}${subs}</li>`;
-}
-
 async function loadHubSummary() {
   try {
     const [ana, ps, tr, st, ver] = await Promise.all([
@@ -398,6 +433,7 @@ async function reloadModel() {
   alert(res.model_loaded ? 'Reloaded value_model.bin!' : 'No value_model.bin found yet.');
 }
 
+// Global floating viewport-clamped tooltip for all [data-tip] (?) icons
 let _activeTipEl = null;
 
 function _positionGlobalTip(ev, tip) {
@@ -436,6 +472,7 @@ document.addEventListener('mouseout', (ev) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
+  applyBgRenderState();
   initIcons();
   initBackgrounds();
   switchView('hub');

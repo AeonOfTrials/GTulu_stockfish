@@ -5,10 +5,49 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 
 from gtulu.config import DATA_DIR
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+    class _MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", wintypes.DWORD),
+            ("dwMemoryLoad", wintypes.DWORD),
+            ("ullTotalPhys", ctypes.c_uint64),
+            ("ullAvailPhys", ctypes.c_uint64),
+            ("ullTotalPageFile", ctypes.c_uint64),
+            ("ullAvailPageFile", ctypes.c_uint64),
+            ("ullTotalVirtual", ctypes.c_uint64),
+            ("ullAvailVirtual", ctypes.c_uint64),
+            ("ullAvailExtendedVirtual", ctypes.c_uint64),
+        ]
+
+
+    class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
 
 
 class TrainingProcessManager:
@@ -20,12 +59,70 @@ class TrainingProcessManager:
 
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
-        self._logs: deque[str] = deque(maxlen=300)
+        self._logs: deque[str] = deque(maxlen=350)
+        self._errors: deque[str] = deque(maxlen=20)
+        self._error_count = 0
         self._last_exit_code: int | None = None
+        self._active_config: dict = {}
+        self._started_at: float | None = None
+        self._prev_cpu_times: tuple[int, int, int] | None = None
 
     def is_running(self) -> bool:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
+
+    def _sample_system_metrics(self, pid: int | None = None) -> dict:
+        metrics = {
+            "cpu_pct": None,
+            "sys_ram_pct": None,
+            "sys_ram_used_gb": None,
+            "sys_ram_total_gb": None,
+            "proc_ram_mb": None,
+            "cpu_cores": os.cpu_count() or 1,
+        }
+        if os.name != "nt":
+            return metrics
+
+        try:
+            k32 = ctypes.windll.kernel32
+            # 1. System CPU% via GetSystemTimes delta
+            idle_ft, kern_ft, user_ft = _FILETIME(), _FILETIME(), _FILETIME()
+            if k32.GetSystemTimes(ctypes.byref(idle_ft), ctypes.byref(kern_ft), ctypes.byref(user_ft)):
+                idle = (idle_ft.dwHighDateTime << 32) | idle_ft.dwLowDateTime
+                kern = (kern_ft.dwHighDateTime << 32) | kern_ft.dwLowDateTime
+                user = (user_ft.dwHighDateTime << 32) | user_ft.dwLowDateTime
+                if self._prev_cpu_times is not None:
+                    p_idle, p_kern, p_user = self._prev_cpu_times
+                    d_idle = max(0, idle - p_idle)
+                    d_tot = max(1, (kern - p_kern) + (user - p_user))
+                    metrics["cpu_pct"] = round(max(0.0, min(100.0, 100.0 * (1.0 - d_idle / d_tot))), 1)
+                self._prev_cpu_times = (idle, kern, user)
+
+            # 2. System RAM via GlobalMemoryStatusEx
+            mem = _MEMORYSTATUSEX()
+            mem.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if k32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+                tot_gb = mem.ullTotalPhys / (1024.0 ** 3)
+                used_gb = (mem.ullTotalPhys - mem.ullAvailPhys) / (1024.0 ** 3)
+                metrics["sys_ram_pct"] = int(mem.dwMemoryLoad)
+                metrics["sys_ram_used_gb"] = round(used_gb, 2)
+                metrics["sys_ram_total_gb"] = round(tot_gb, 2)
+
+            # 3. Subprocess Working Set MB
+            if pid:
+                h_proc = k32.OpenProcess(0x1000, False, int(pid))
+                if h_proc:
+                    try:
+                        pmc = _PROCESS_MEMORY_COUNTERS()
+                        pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+                        if k32.K32GetProcessMemoryInfo(h_proc, ctypes.byref(pmc), pmc.cb):
+                            metrics["proc_ram_mb"] = round(pmc.WorkingSetSize / (1024.0 ** 2), 1)
+                    finally:
+                        k32.CloseHandle(h_proc)
+        except Exception:
+            pass
+
+        return metrics
 
     def start(
         self,
@@ -44,7 +141,11 @@ class TrainingProcessManager:
 
         if until:
             from gtulu.offline_trainer import parse_deadline
-            parse_deadline(until)  # Validates format & future time before spawning
+            parse_deadline(until)
+
+        resolved_threads = threads if (threads is not None and int(threads) > 0) else (
+            (os.cpu_count() or 4) if until else 2)
+        resolved_priority = priority or ("normal" if until else "below_normal")
 
         self.control_file.write_text("{}", encoding="utf-8")
         self.status_file.write_text(json.dumps({"state": "starting"}), encoding="utf-8")
@@ -81,17 +182,41 @@ class TrainingProcessManager:
         with self._lock:
             self._proc = proc
             self._last_exit_code = None
+            self._error_count = 0
+            self._errors.clear()
             self._logs.clear()
-            self._logs.append(f"[Hub] Spawned pid={proc.pid}")
+            self._started_at = time.time()
+            self._active_config = {
+                "until": until or "Single Round",
+                "games": int(games),
+                "samples_per_turn": int(samples_per_turn),
+                "draws": int(draws),
+                "opening_hands": int(opening_hands),
+                "threads": int(resolved_threads),
+                "priority": resolved_priority,
+                "break_every_min": float(break_every_min),
+                "break_mins": float(break_mins),
+                "started_iso": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+                "pid": proc.pid,
+            }
+            self._logs.append(f"[Hub] Spawned pid={proc.pid} | threads={resolved_threads} ({resolved_priority})")
 
         def _reader() -> None:
             assert proc.stdout is not None
             for line in proc.stdout:
+                txt = line.rstrip("\r\n")
                 with self._lock:
-                    self._logs.append(line.rstrip("\r\n"))
+                    self._logs.append(txt)
+                    low = txt.lower()
+                    if ("traceback" in low) or ("error:" in low) or ("exception" in low) or ("fatal" in low):
+                        self._error_count += 1
+                        self._errors.append(txt)
             code = proc.wait()
             with self._lock:
                 self._last_exit_code = code
+                if code != 0:
+                    self._error_count += 1
+                    self._errors.append(f"Process exited with non-zero code={code}")
                 self._logs.append(f"[Hub] Training process exited with code={code}")
 
         threading.Thread(target=_reader, daemon=True).start()
@@ -105,8 +230,13 @@ class TrainingProcessManager:
     def status(self) -> dict:
         with self._lock:
             running = self._proc is not None and self._proc.poll() is None
+            pid = self._proc.pid if running and self._proc is not None else None
             exit_code = self._last_exit_code if not running else None
             logs = list(self._logs)
+            cfg = dict(self._active_config)
+            err_count = self._error_count
+            recent_errors = list(self._errors)
+            elapsed_sec = int(time.time() - self._started_at) if (running and self._started_at) else 0
 
         meta = {"state": "idle"}
         if self.status_file.exists():
@@ -117,9 +247,16 @@ class TrainingProcessManager:
         if not running and meta.get("state") == "active":
             meta["state"] = "idle"
 
+        sys_metrics = self._sample_system_metrics(pid)
+        sys_metrics["error_count"] = err_count
+        sys_metrics["recent_errors"] = recent_errors
+        sys_metrics["elapsed_sec"] = elapsed_sec
+
         return {
             "running": running,
             "exit_code": exit_code,
+            "config": cfg,
             "meta": meta,
-            "logs": logs[-120:],
+            "metrics": sys_metrics,
+            "logs": logs[-150:],
         }

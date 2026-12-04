@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import os
 import json
 import threading
 import urllib.request
@@ -10,6 +11,7 @@ from gtulu.config import KnowledgeCache, PresetStore
 from gtulu.offline_trainer import parse_deadline, run_overnight_campaign
 from gtulu.session import CombatSession
 from gtulu.web_ui import create_server
+from gtulu.training_manager import TrainingProcessManager
 
 
 def test_parse_deadline_formats_and_past_rejection():
@@ -179,3 +181,13 @@ def test_web_ui_hub_backgrounds_presets_and_analytics(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_training_manager_system_metrics_smoke(tmp_path):
+    tm = TrainingProcessManager(tmp_path)
+    m1 = tm._sample_system_metrics(os.getpid())
+    m2 = tm._sample_system_metrics(os.getpid())
+    assert m2["cpu_cores"] >= 1
+    if os.name == "nt":
+        assert m2["sys_ram_pct"] is not None and 0 <= m2["sys_ram_pct"] <= 100
+        assert m2["proc_ram_mb"] is not None and m2["proc_ram_mb"] > 0

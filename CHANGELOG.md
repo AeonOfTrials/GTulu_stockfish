@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.3 — 3D Changelog Roadmap, Assets Studio, DB Console & Mission-Control Trainer (2026-12-04)
+
+- **Added:** Interactive **3D/2D Changelog Roadmap** (`changelog.js`) with *C²-smooth* S-curves, color-fulcrum blending,
+  sharp Z-turns, pocket-fitting cards, and cursor-proximity blur
+    - Defaults to **2D Pan** focused on the latest release alongside a scrollable right-side timeline, with toggleable
+      **Free 3D** orbit (`Left-Drag` orbit, `Middle-Drag` pan, `Wheel` zoom)
+    - Added `--major` flag in `gtulu.release` and `zzz/` build script auto-discovery
+- **Added:** Dedicated **Assets Manager** workspace (`#viewAssets`) for live `.png` wallpaper upload/delete/marquee
+  preview (`Set`/`×`), 33 custom icon slots, and full **Saved Loadout** create/edit
+- **Improved:** Revamped **DB Management** into a Studio Console with storage bar, `T1–T6` replay gauges, paginated
+  **Table Explorer**, upper-right floating row inspector, and Danger Zone confirmation modal
+- **Improved:** Redesigned **Offline Training** into a Mission-Control layout (configuration hides during runs to
+  showcase wallpapers, with bottom 3-pane `Config | Telemetry | Win32 CPU/RAM/Errors` dock and `BG: On/Off` toggle)
+- **Fixed:** Viewport-clamped floating `[data-tip]` tooltips, hidden OS scrollbars, transparent bottom-left wallpaper
+  timer with `↻`, solid Loadout/Spoiler cards, and **GitHub** Octocat header links
+
 ## v0.2.2 — Automated Change Logger & Build Script Reorganization (2026-12-03)
 
 - **Added:** Interactive change logger (`python -m gtulu.release`) with strict forward-only SemVer validation
@@ -42,3 +58,7 @@
   throttling.
 - Added Turn 6 -> Turn 1 Backward-Induction ValueNet (32->64->64->4) with dimensionless ATK/DEF invariance and SQLite
   KnowledgeCache.
+
+## v0.0.0 — Initial build (xxxx-yy-zz)
+
+- First build and a dream.

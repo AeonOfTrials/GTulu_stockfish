@@ -20,6 +20,7 @@
     <span id="trainHeaderBadge" class="badge live" style="display:none">Training Running</span>
   </div>
   <div class="row">
+    <button id="bgRenderToggleBtn" onclick="toggleBackgroundRender()">BG: On</button>
     <button id="bgNextBtn" onclick="nextBackground(true)" style="display:none">↻ Next Wallpaper</button>
     <button onclick="reloadModel()"><span data-icon="reload">↻</span> Reload Model</button>
     <a href="https://github.com/AeonOfTrials/GTulu_stockfish" target="_blank" rel="noopener noreferrer"
@@ -32,6 +33,7 @@
   </div>
 </header>
 
+<!-- ==================== MASTER TITLE SCREEN ==================== -->
 <section id="viewHub">
   <div class="top-meta-center">
     <a href="#disclaimer" class="top-disclaimer-link" onclick="openDocViewer('README.md'); return false;">Disclaimer &amp; Scope</a>
@@ -91,7 +93,7 @@
     </div>
 
     <div class="meta-mid">
-      <span class="clickable" id="metaMid" onclick="toggleSpoiler(event)">v0.2.2 • Build ... • ▸ Changelog</span>
+      <span class="clickable" id="metaMid" onclick="toggleSpoiler(event)">v0.2.3 • Build ... • ▸ Changelog</span>
       <div id="changelogSpoiler" class="spoiler-pop">
         <h4 id="spoilerTitle">Latest Changes</h4>
         <ul id="spoilerList"></ul>
@@ -110,6 +112,8 @@
 
 <!-- ==================== WORKSPACES ==================== -->
 <div class="container">
+
+  <!-- WORKSPACE 1: LIVE PLAY ADVISOR -->
 <section id="viewLive" class="grid" style="display:none">
   <div class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -238,107 +242,190 @@
   </div>
 </section>
 
+  <!-- WORKSPACE 2: OFFLINE TRAINING STUDIO & MISSION CONTROL -->
 <section id="viewTrain" style="display:none">
-  <div class="ana-grid">
+  <div id="trSetupView" class="tr-setup-shell">
     <div class="card">
-      <h3><span data-icon="menu_train">⚙</span> Overnight Backward-Induction Trainer</h3>
-      <div class="row" style="margin-bottom:10px">
-        <label>
-          <span class="tip-wrap">Deadline (dd/mm/yyyy hh:mm)
-            <span class="tip-icon" data-tip="Exact date &amp; time to stop cleanly and save. When set, the trainer loops continuously across rounds and uses all CPU cores until this time.">?</span>
-          </span>
-          <input id="trUntil" type="text" style="width:170px" />
-        </label>
-        <label>
-          <span class="tip-wrap">Break Every (min)
-            <span class="tip-icon" data-tip="Roughly how often (in minutes) the trainer pauses to let your laptop cool down. Default is 60 minutes.">?</span>
-          </span>
-          <input id="trBreakEvery" type="number" value="60" />
-        </label>
-        <label>
-          <span class="tip-wrap">Break Len (min)
-            <span class="tip-icon" data-tip="Length of each cooling pause (default 5 minutes). During a break you can click 'Skip Break' or 'Stop Safely'.">?</span>
-          </span>
-          <input id="trBreakLen" type="number" value="5" />
-        </label>
+      <div class="db-header-strip">
+        <div>
+          <h2 style="margin:0 0 2px 0;font-size:18px"><span data-icon="menu_train">⚙</span> Offline Value-Iteration
+            Studio</h2>
+          <div style="font-size:12px;color:var(--muted)">Turn 6 → 1 Backward Dynamic Programming + Experience Replay +
+            Opening Book Cache
+          </div>
+        </div>
+        <div class="row">
+          <button id="trShowLastLogBtn" onclick="toggleLastTrainLogs()" style="display:none">View Last Run Logs</button>
+        </div>
       </div>
-      <div class="row" style="margin-bottom:10px">
-        <label>
-          <span class="tip-wrap">Games / Round
-            <span class="tip-icon" data-tip="Full 6-turn simulated combats per round used to generate realistic Turn 1-6 board &amp; deck distributions.">?</span>
-          </span>
-          <input id="trGames" type="number" value="80" />
-        </label>
-        <label>
-          <span class="tip-wrap">Samples / Turn
-            <span class="tip-icon" data-tip="How many Turn-Boundary states per Turn (6 down to 1) are solved and added to the 8,000-sample ValueNet replay buffer each round.">?</span>
-          </span>
-          <input id="trSamples" type="number" value="240" />
-        </label>
-        <label>
-          <span class="tip-wrap">Draws / State
-            <span class="tip-icon" data-tip="Random 4-Asterism + 2-Rune opening hands solved and averaged per boundary state to reduce RNG noise. 6-8 is balanced; higher is smoother.">?</span>
-          </span>
-          <input id="trDraws" type="number" value="6" />
-        </label>
-        <label>
-          <span class="tip-wrap">Book Hands
-            <span class="tip-icon" data-tip="Fresh Turn-1 opening hands per (EM, E2) preset pre-solved deeply and stored in knowledge_cache.db for instant Book Move hits.">?</span>
-          </span>
-          <input id="trBook" type="number" value="15" />
-        </label>
-      </div>
-      <div class="row" style="margin-bottom:12px">
-        <label>
-          <span class="tip-wrap">Threads
-            <span class="tip-icon" data-tip="CPU worker threads. Leave blank (Auto) to use all CPU cores when a Deadline is set, or 2 threads in single-round mode.">?</span>
-          </span>
-          <input id="trThreads" type="number" placeholder="Auto" />
-        </label>
-        <label>
-          <span class="tip-wrap">Priority
-            <span class="tip-icon" data-tip="Windows process CPU priority. 'normal' uses full speed overnight; 'below_normal' or 'idle' keeps games smooth while running in background.">?</span>
-          </span>
-          <select id="trPriority">
-            <option value="">Auto (normal w/ deadline)</option>
-            <option value="normal">normal</option>
-            <option value="below_normal">below_normal</option>
-            <option value="idle">idle</option>
-          </select>
-        </label>
-      </div>
-      <div class="row">
-        <button class="btn-primary" id="trStartBtn" onclick="startTraining()">Start Overnight Training</button>
-        <button onclick="sendTrainCmd('skip_break')" id="trSkipBtn" disabled>Skip Break Now</button>
-        <button class="btn-danger" onclick="sendTrainCmd('stop')" id="trStopBtn" disabled><span data-icon="stop">⏹</span> Stop Safely</button>
-      </div>
-      <div id="trStatusLine" style="margin-top:10px;font-size:12px;color:var(--muted)">Status: Idle</div>
-      <ul class="guide-list">
-        <li><b>Backward Induction (T6 → T1):</b> Solves Turn 6 exact ground truth first, then trains Turns 5→1 sequentially into <code>value_model.bin</code>.</li>
-        <li><b>Experience Replay:</b> Rounds accumulate up to 8,000 samples per turn so overnight runs steadily sharpen predictions.</li>
-        <li><b>Hot Reload:</b> When training finishes or stops safely, Live Advisor automatically reloads the updated ValueNet.</li>
-      </ul>
 
-      <h3 style="margin-top:16px">Quick Fixed-Seed Replay Solver</h3>
-      <div class="row" style="margin-bottom:8px">
-        <label>Seed <input id="repSeed" type="number" value="42" /></label>
-        <label>EM <input id="repEm" type="number" value="25" /></label>
-        <label>Base Tent <input id="repTent" type="number" value="0" /></label>
-        <label style="flex-direction:row;align-items:center;gap:4px"><input id="repE2" type="checkbox" style="width:auto" checked /> E2</label>
-        <button class="btn-primary" onclick="runReplay()">Solve Seed</button>
+      <div class="tr-section-grid">
+        <div class="tr-group">
+          <h4>Schedule &amp; Compute Budget</h4>
+          <div class="row" style="margin-bottom:10px">
+            <label>
+              <span class="tip-wrap">Deadline (dd/mm/yyyy hh:mm)
+                <span class="tip-icon"
+                      data-tip="Exact date &amp; time to stop cleanly and save. When set, the trainer loops continuously across rounds using all CPU cores until this time.">?</span>
+              </span>
+              <input id="trUntil" type="text" style="width:175px" oninput="updateTrainPreview()"/>
+            </label>
+            <label>
+              <span class="tip-wrap">Threads
+                <span class="tip-icon"
+                      data-tip="CPU worker threads. Leave blank (Auto) to use all CPU cores when a Deadline is set, or 2 threads in single-round mode.">?</span>
+              </span>
+              <input id="trThreads" type="number" placeholder="Auto" oninput="updateTrainPreview()"/>
+            </label>
+            <label>
+              <span class="tip-wrap">Priority
+                <span class="tip-icon"
+                      data-tip="Windows process CPU priority. 'normal' runs fastest overnight; 'below_normal' or 'idle' keeps background gaming smooth.">?</span>
+              </span>
+              <select id="trPriority" onchange="updateTrainPreview()">
+                <option value="">Auto</option>
+                <option value="normal">normal</option>
+                <option value="below_normal">below_normal</option>
+                <option value="idle">idle</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label>
+              <span class="tip-wrap">Break Every (min)
+                <span class="tip-icon"
+                      data-tip="Roughly how often (minutes) workers pause to let your laptop cool down.">?</span>
+              </span>
+              <input id="trBreakEvery" type="number" value="60" oninput="updateTrainPreview()"/>
+            </label>
+            <label>
+              <span class="tip-wrap">Break Len (min)
+                <span class="tip-icon"
+                      data-tip="Cooling pause length (default 5 minutes). You can skip or stop early anytime.">?</span>
+              </span>
+              <input id="trBreakLen" type="number" value="5" oninput="updateTrainPreview()"/>
+            </label>
+          </div>
+        </div>
+
+        <div class="tr-group">
+          <h4>RL &amp; Bellman Sampling</h4>
+          <div class="row" style="margin-bottom:10px">
+            <label>
+              <span class="tip-wrap">Games / Round
+                <span class="tip-icon"
+                      data-tip="Full 6-turn simulated combats per round generating realistic Turn 1-6 trajectories.">?</span>
+              </span>
+              <input id="trGames" type="number" value="80" oninput="updateTrainPreview()"/>
+            </label>
+            <label>
+              <span class="tip-wrap">Samples / Turn
+                <span class="tip-icon"
+                      data-tip="Turn-Boundary states per Turn (6 down to 1) solved and added to the 8,000-sample replay buffer each round.">?</span>
+              </span>
+              <input id="trSamples" type="number" value="240" oninput="updateTrainPreview()"/>
+            </label>
+          </div>
+          <div class="row">
+            <label>
+              <span class="tip-wrap">Draws / State
+                <span class="tip-icon"
+                      data-tip="Random 4-Asterism + 2-Rune opening hands solved and averaged per boundary state to reduce variance.">?</span>
+              </span>
+              <input id="trDraws" type="number" value="6" oninput="updateTrainPreview()"/>
+            </label>
+            <label>
+              <span class="tip-wrap">Book Hands
+                <span class="tip-icon"
+                      data-tip="Turn-1 opening hands per (EM, E2) preset pre-solved deeply into knowledge_cache.db.">?</span>
+              </span>
+              <input id="trBook" type="number" value="15" oninput="updateTrainPreview()"/>
+            </label>
+          </div>
+        </div>
       </div>
-      <div id="replayOut" style="font-size:12px;color:#7ee787"></div>
+
+      <div id="trPreviewStrip" class="tr-preview-strip">
+        <span id="trPreviewText">Ready to configure overnight run.</span>
+        <button class="btn-primary" style="padding:9px 20px;font-size:13px" id="trStartBtn" onclick="startTraining()">▶
+          Start Overnight Training
+        </button>
+      </div>
+
+      <div id="trLastLogsWrap" style="display:none;margin-bottom:12px">
+        <div class="console" id="trLastConsole" style="height:170px"></div>
+      </div>
+
+      <div class="tr-group">
+        <h4>Fixed-Seed Deterministic Replay Solver</h4>
+        <div class="row">
+          <label>Seed <input id="repSeed" type="number" value="42"/></label>
+          <label>EM <input id="repEm" type="number" value="25"/></label>
+          <label>Base Tent <input id="repTent" type="number" value="0"/></label>
+          <label style="flex-direction:row;align-items:center;gap:4px"><input id="repE2" type="checkbox"
+                                                                              style="width:auto" checked/> E2</label>
+          <button onclick="runReplay()">Solve Seed</button>
+          <span id="replayOut" style="font-size:12px;color:#7ee787"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ACTIVE MISSION CONTROL VIEW (Config hidden; upper viewport open for wallpaper carousel!) -->
+  <div id="trMissionView" class="tr-mission-wrap" style="display:none">
+    <div class="tr-top-pill">
+      <span class="badge live" id="trLiveBadge">● TRAINING</span>
+      <span id="trLivePhaseText" style="font-size:12.5px;font-weight:700">Initializing...</span>
+      <span id="trElapsedText"
+            style="font-size:12px;color:var(--muted);font-family:Consolas,monospace">Elapsed 00:00:00</span>
+      <button onclick="toggleBackgroundRender()" id="trBgToggleBtn">BG: On</button>
+      <button onclick="sendTrainCmd('skip_break')" id="trSkipBtn" disabled>Skip Break</button>
+      <button class="btn-danger" onclick="sendTrainCmd('stop')" id="trStopBtn"><span data-icon="stop">⏹</span> Stop
+        Safely
+      </button>
     </div>
 
-    <div class="card">
-      <h3>Live Training Subprocess Output</h3>
-      <div id="trConsole" class="console">Ready. Hover any (?) icon for details, then click Start Overnight Training.</div>
+    <div class="tr-dock">
+      <div class="tr-dock-card">
+        <h3>Run Configuration</h3>
+        <div id="trActiveCfgBox" class="tr-kv-list"></div>
+      </div>
+
+      <div class="tr-dock-card">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px">
+          <h3 style="margin:0">Live Telemetry Terminal</h3>
+          <span id="trLogCount" style="font-size:11px;color:var(--muted)">0 lines</span>
+        </div>
+        <div id="trConsole" class="console">Starting worker subprocess...</div>
+      </div>
+
+      <div class="tr-dock-card">
+        <h3>System &amp; Latency Monitor</h3>
+        <div class="util-meter">
+          <div class="util-meter-hdr"><span>System CPU Load</span><b id="trCpuTxt">—%</b></div>
+          <div class="util-track">
+            <div id="trCpuBar" class="util-fill-cpu" style="width:0%"></div>
+          </div>
+        </div>
+        <div class="util-meter">
+          <div class="util-meter-hdr"><span>System RAM</span><b id="trRamTxt">—</b></div>
+          <div class="util-track">
+            <div id="trRamBar" class="util-fill-ram" style="width:0%"></div>
+          </div>
+        </div>
+        <div class="tr-kv-list" style="margin-bottom:6px">
+          <div class="tr-kv-row"><span>Worker RAM (RSS)</span><b id="trProcRamTxt">— MB</b></div>
+          <div class="tr-kv-row"><span>Poll Latency</span><b id="trLatencyTxt">— ms</b></div>
+          <div class="tr-kv-row"><span>Warnings / Errors</span><b id="trErrCountTxt">0</b></div>
+        </div>
+        <div id="trErrBox" class="err-box">No runtime errors detected.</div>
+      </div>
     </div>
   </div>
 </section>
 
+  <!-- WORKSPACE 3: VISUAL ANALYZER -->
 <section id="viewAna" style="display:none">
-  <!-- Telemetry Header + KPI Strip + Auto Insights -->
   <div class="card ana-card-gold" style="margin-bottom:14px">
     <div class="row" style="justify-content:space-between;margin-bottom:12px">
       <div class="row">
@@ -416,7 +503,6 @@
     <div id="anaInsights" class="insights-banner"></div>
   </div>
 
-  <!-- Hideable Legend + Policy Assumptions & Scope Guide -->
   <div id="legendDrawer" class="card legend-drawer">
     <div class="legend-header">
       <div class="row">
@@ -455,7 +541,6 @@
     </div>
   </div>
 
-  <!-- Charts Grid (Hero Chart Full Width + 2x2 Analytical Deep Dive) -->
   <div class="ana-grid">
     <div class="card ana-hero-card">
       <div class="chart-head">
@@ -525,6 +610,7 @@
   </div>
 </section>
 
+  <!-- WORKSPACE 4: DATABASE MANAGEMENT -->
 <section id="viewDb" style="display:none">
   <div class="db-shell">
     <aside class="card db-sidebar">
@@ -694,7 +780,7 @@
   </div>
 </section>
 
-  <!-- ==================== WORKSPACE: DEDICATED ASSETS MANAGER ==================== -->
+  <!-- WORKSPACE 5: DEDICATED ASSETS MANAGER -->
   <section id="viewAssets" style="display:none">
     <div class="db-shell">
       <aside class="card db-sidebar">
@@ -721,7 +807,6 @@
         </div>
       </div>
 
-      <!-- Wallpapers Pane -->
       <div id="asPaneBg">
         <div class="row" style="justify-content:space-between;margin-bottom:10px">
           <div style="font-size:12px;color:var(--muted)">Folder: <code id="asBgDirLbl">assets/backgrounds/</code>
@@ -738,7 +823,6 @@
         <div id="asBgGallery" class="asset-thumb-grid"></div>
       </div>
 
-      <!-- Custom Icons Pane -->
       <div id="asPaneIcons" style="display:none">
         <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
           Folder: <code id="asIconDirLbl">assets/icons/</code> • Upload <code>.svg</code>, <code>.png</code>, <code>.webp</code>,
@@ -749,17 +833,59 @@
         <div id="asIconGrid" class="icon-slot-grid"></div>
       </div>
 
-      <!-- Saved Loadouts Pane -->
       <div id="asPaneLoadouts" style="display:none">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
-          Saved GTulu character stat presets stored in <code>data/presets.json</code>.
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div style="font-size:12px;color:var(--muted)">Saved GTulu character stat presets stored in <code>data/presets.json</code>.
+          </div>
+          <button class="btn-primary" onclick="openLoadoutEditor(null)">+ New Loadout</button>
         </div>
+
+        <div id="asLoadoutEditor" class="loadout-editor" style="display:none">
+          <h4 id="asEditTitle" style="margin:0 0 10px 0;color:#fde68a">Edit Loadout</h4>
+          <div class="row" style="margin-bottom:8px">
+            <label style="flex:1">Name <input id="asEdName" type="text" style="width:100%"/></label>
+            <label>Initial EM <input id="asEdEm" type="number" min="0" max="65"/></label>
+            <label>Base Tent <input id="asEdTent" type="number" step="1"/></label>
+            <label>Tent % <input id="asEdTentPct" type="number" step="5"/></label>
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <label>ATK <input id="asEdAtk" type="number"/></label>
+            <label>DEF <input id="asEdDef" type="number"/></label>
+            <label>Horizon
+              <select id="asEdHorizon">
+                <option value="1">1 Turn</option>
+                <option value="2">2 Turns</option>
+                <option value="3">3 Turns</option>
+                <option value="4">4 Turns</option>
+                <option value="5">5 Turns</option>
+                <option value="6">6 Turns</option>
+              </select>
+            </label>
+            <label>Mode
+              <select id="asEdMode">
+                <option value="dmg">Max DMG</option>
+                <option value="hits">Max Hits</option>
+                <option value="balanced">Balanced</option>
+              </select>
+            </label>
+            <label style="flex-direction:row;align-items:center;gap:4px"><input id="asEdE2" type="checkbox"
+                                                                                style="width:auto"/> E2</label>
+            <label style="flex-direction:row;align-items:center;gap:4px"><input id="asEdMirror" type="checkbox"
+                                                                                style="width:auto"/> Mirror (65)</label>
+          </div>
+          <div class="row" style="justify-content:flex-end">
+            <button onclick="closeLoadoutEditor()">Cancel</button>
+            <button class="btn-primary" onclick="saveLoadoutEditor()">Save Loadout</button>
+          </div>
+        </div>
+
         <div id="asPresetsList" class="row" style="flex-direction:column;align-items:stretch;gap:8px"></div>
       </div>
     </div>
   </div>
 </section>
 
+  <!-- WORKSPACE 6: 3D CHANGELOG ROADMAP -->
 <section id="viewChangelog" style="display:none">
   <div class="card">
     <div class="rm-toolbar">
@@ -794,6 +920,8 @@
     </div>
   </div>
 </section>
+
+  <!-- WORKSPACE 7: README / DISCLAIMER VIEWER -->
 <section id="viewReadme" style="display:none">
   <div class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:14px">
@@ -808,8 +936,9 @@
 </section>
 </div>
 
+<!-- GLOBAL OVERLAYS & FLOATING INSPECTORS -->
 <div id="anaTooltip" class="hud-tooltip"></div>
-
+<div id="dbRowInspector" class="db-inspector-floating" style="display:none"></div>
 <div id="dbConfirmModal" class="modal-backdrop">
   <div class="modal-box">
     <h3 id="dbModalTitle" style="color:#fde68a;margin:0 0 8px 0">Confirm Action</h3>
@@ -820,14 +949,13 @@
     </div>
   </div>
 </div>
-<div id="dbRowInspector" class="db-inspector" style="display:none"></div>
 
 <script src="/static/js/api.js"></script>
 <script src="/static/js/live.js"></script>
 <script src="/static/js/train.js"></script>
 <script src="/static/js/analyzer.js"></script>
+<script src="/static/js/changelog.js"></script>
 <script src="/static/js/db.js"></script>
 <script src="/static/js/assets.js"></script>
-<script src="/static/js/changelog.js"></script>
 </body>
 </html>

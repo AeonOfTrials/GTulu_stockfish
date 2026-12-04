@@ -1,8 +1,26 @@
 from __future__ import annotations
 
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 
 CHANGELOG: list[dict] = [
+    {
+        "version": '0.2.3',
+        "date": '2026-12-04',
+        "title": '3D Changelog Roadmap, Assets Studio, DB Console & Mission-Control Trainer',
+        "highlights": [
+            {
+                "text": '**Added:** Interactive **3D/2D Changelog Roadmap** (`changelog.js`) with *C²-smooth* S-curves, color-fulcrum blending, sharp Z-turns, pocket-fitting cards, and cursor-proximity blur',
+                "sub": [
+                    'Defaults to **2D Pan** focused on the latest release alongside a scrollable right-side timeline, with toggleable **Free 3D** orbit (`Left-Drag` orbit, `Middle-Drag` pan, `Wheel` zoom)',
+                    'Added `--major` flag in `gtulu.release` and `zzz/` build script auto-discovery',
+                ],
+            },
+            '**Added:** Dedicated **Assets Manager** workspace (`#viewAssets`) for live `.png` wallpaper upload/delete/marquee preview (`Set`/`×`), 33 custom icon slots, and full **Saved Loadout** create/edit',
+            '**Improved:** Revamped **DB Management** into a Studio Console with storage bar, `T1–T6` replay gauges, paginated **Table Explorer**, upper-right floating row inspector, and Danger Zone confirmation modal',
+            '**Improved:** Redesigned **Offline Training** into a Mission-Control layout (configuration hides during runs to showcase wallpapers, with bottom 3-pane `Config | Telemetry | Win32 CPU/RAM/Errors` dock and `BG: On/Off` toggle)',
+            '**Fixed:** Viewport-clamped floating `[data-tip]` tooltips, hidden OS scrollbars, transparent bottom-left wallpaper timer with `↻`, solid Loadout/Spoiler cards, and **GitHub** Octocat header links',
+        ],
+    },
     {
         "version": '0.2.2',
         "date": '2026-12-03',
