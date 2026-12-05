@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from gtulu.config import DATA_DIR
+from gtulu.fsutil import atomic_write_text
 
 if os.name == "nt":
     import ctypes
@@ -147,8 +148,8 @@ class TrainingProcessManager:
             (os.cpu_count() or 4) if until else 2)
         resolved_priority = priority or ("normal" if until else "below_normal")
 
-        self.control_file.write_text("{}", encoding="utf-8")
-        self.status_file.write_text(json.dumps({"state": "starting"}), encoding="utf-8")
+        atomic_write_text(self.control_file, "{}")
+        atomic_write_text(self.status_file, json.dumps({"state": "starting"}))
 
         cmd = [
             sys.executable, "-u", "-m", "gtulu.offline_trainer",
@@ -225,7 +226,7 @@ class TrainingProcessManager:
     def send_command(self, cmd: str) -> None:
         if cmd not in ("stop", "skip_break"):
             raise ValueError("Unsupported training command")
-        self.control_file.write_text(json.dumps({"cmd": cmd}), encoding="utf-8")
+        atomic_write_text(self.control_file, json.dumps({"cmd": cmd}))
 
     def status(self) -> dict:
         with self._lock:

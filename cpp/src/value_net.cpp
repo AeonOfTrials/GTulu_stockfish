@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <system_error>
 #include <stdexcept>
 
 namespace gtulu {
@@ -167,26 +169,54 @@ void ValueNetEvaluator::clear() {
 }
 
 bool ValueNetEvaluator::save_binary(const std::string& path) const {
-    std::ofstream out(path, std::ios::binary);
-    if (!out) return false;
-    uint32_t magic = VN_MAGIC;
-    out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-    uint8_t mask = 0;
-    for (int i = 0; i < 6; ++i) {
-        if (active_[i]) mask |= static_cast<uint8_t>(1u << i);
+    // DATA-1: write `<path>.tmp` completely, keep the previous model as `<path>.bak`, then rename over `path`.
+    // Any failure leaves the previous file untouched.
+    namespace fs = std::filesystem;
+    const fs::path final_path(path);
+    const fs::path tmp_path(path + ".tmp");
+    const fs::path bak_path(path + ".bak");
+    std::error_code ec;
+
+    {
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        uint32_t magic = VN_MAGIC;
+        out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+        uint8_t mask = 0;
+        for (int i = 0; i < 6; ++i) {
+            if (active_[i]) mask |= static_cast<uint8_t>(1u << i);
+        }
+        out.write(reinterpret_cast<const char*>(&mask), sizeof(mask));
+        for (int i = 0; i < 6; ++i) {
+            if (!active_[i]) continue;
+            const auto& n = nets_[i];
+            out.write(reinterpret_cast<const char*>(n.w1.data()), sizeof(n.w1));
+            out.write(reinterpret_cast<const char*>(n.b1.data()), sizeof(n.b1));
+            out.write(reinterpret_cast<const char*>(n.w2.data()), sizeof(n.w2));
+            out.write(reinterpret_cast<const char*>(n.b2.data()), sizeof(n.b2));
+            out.write(reinterpret_cast<const char*>(n.w3.data()), sizeof(n.w3));
+            out.write(reinterpret_cast<const char*>(n.b3.data()), sizeof(n.b3));
+        }
+        out.flush();
+        if (!out) {
+            out.close();
+            fs::remove(tmp_path, ec);
+            return false;
+        }
+    }  // closed before the rename (required on Windows)
+
+    if (fs::exists(final_path, ec)) {
+        ec.clear();
+        fs::copy_file(final_path, bak_path, fs::copy_options::overwrite_existing, ec);  // best effort
     }
-    out.write(reinterpret_cast<const char*>(&mask), sizeof(mask));
-    for (int i = 0; i < 6; ++i) {
-        if (!active_[i]) continue;
-        const auto& n = nets_[i];
-        out.write(reinterpret_cast<const char*>(n.w1.data()), sizeof(n.w1));
-        out.write(reinterpret_cast<const char*>(n.b1.data()), sizeof(n.b1));
-        out.write(reinterpret_cast<const char*>(n.w2.data()), sizeof(n.w2));
-        out.write(reinterpret_cast<const char*>(n.b2.data()), sizeof(n.b2));
-        out.write(reinterpret_cast<const char*>(n.w3.data()), sizeof(n.w3));
-        out.write(reinterpret_cast<const char*>(n.b3.data()), sizeof(n.b3));
+    ec.clear();
+    fs::rename(tmp_path, final_path, ec);
+    if (ec) {
+        std::error_code ignore;
+        fs::remove(tmp_path, ignore);
+        return false;
     }
-    return static_cast<bool>(out);
+    return true;
 }
 
 bool ValueNetEvaluator::load_binary(const std::string& path) {

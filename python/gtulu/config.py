@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import gtulu as g
+from gtulu.fsutil import atomic_write_text
 
 ENGINE_VERSION = 2
 
@@ -70,6 +72,7 @@ class PresetStore:
 
     def __init__(self, path: Path = PRESETS_PATH):
         self.path = Path(path)
+        self._lock = threading.RLock()      # the HTTP server is threaded: serialize read-modify-write cycles
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
             defaults = [
@@ -88,7 +91,7 @@ class PresetStore:
                     "mode": "dmg", "horizon_turns": 6,
                 },
             ]
-            self.path.write_text(json.dumps(defaults, indent=2), encoding="utf-8")
+            atomic_write_text(self.path, json.dumps(defaults, indent=2))
 
     def list_presets(self) -> list[dict]:
         try:
@@ -97,19 +100,20 @@ class PresetStore:
             return []
 
     def save_preset(self, preset: dict) -> list[dict]:
-        items = self.list_presets()
         name = str(preset.get("name", "")).strip()
         if not name:
             raise ValueError("Preset name is required")
-        items = [x for x in items if x.get("name") != name]
-        items.append(preset)
-        self.path.write_text(json.dumps(items, indent=2), encoding="utf-8")
-        return items
+        with self._lock:
+            items = [x for x in self.list_presets() if x.get("name") != name]
+            items.append(preset)
+            atomic_write_text(self.path, json.dumps(items, indent=2))
+            return items
 
     def delete_preset(self, name: str) -> list[dict]:
-        items = [x for x in self.list_presets() if x.get("name") != name]
-        self.path.write_text(json.dumps(items, indent=2), encoding="utf-8")
-        return items
+        with self._lock:
+            items = [x for x in self.list_presets() if x.get("name") != name]
+            atomic_write_text(self.path, json.dumps(items, indent=2))
+            return items
 
 
 class KnowledgeCache:

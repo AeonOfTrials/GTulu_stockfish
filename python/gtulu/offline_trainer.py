@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import gtulu as g
 from gtulu.config import DATA_DIR, KNOWLEDGE_DB_PATH, VALUE_MODEL_PATH, KnowledgeCache, make_objective
+from gtulu.fsutil import atomic_write, atomic_write_text
 
 if os.name == "nt":
     import msvcrt
@@ -41,10 +42,7 @@ def _write_status(status_file: Path | None, payload: dict) -> None:
     if status_file is None:
         return
     try:
-        status_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = status_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        tmp.replace(status_file)
+        atomic_write_text(status_file, json.dumps(payload))
     except Exception:
         pass
 
@@ -56,11 +54,21 @@ def _read_control_cmd(control_file: Path | None) -> str | None:
         data = json.loads(control_file.read_text(encoding="utf-8"))
         cmd = data.get("cmd")
         if cmd:
-            control_file.write_text("{}", encoding="utf-8")
+            atomic_write_text(control_file, "{}")
             return str(cmd).strip().lower()
     except Exception:
         pass
     return None
+
+
+def _save_model(vn: g.ValueNetEvaluator, path: Path, attempts: int = 3) -> None:
+    """ValueNetEvaluator.save_binary writes a temp file and renames it (the old model survives a failure).
+    Retry a few times for transient locks (Windows antivirus), then raise instead of ignoring the result."""
+    for i in range(attempts):
+        if vn.save_binary(str(path)):
+            return
+        time.sleep(0.2 * (i + 1))
+    raise RuntimeError(f"Could not save the ValueNet to {path} (the previous file was left untouched)")
 
 
 def _init_mlp_params(seed: int = 42) -> dict[str, np.ndarray]:
@@ -179,7 +187,7 @@ def _merge_replay_buffer(ckpt_path: Path, X_new: np.ndarray, Y_new: np.ndarray, 
     if X_all.shape[0] > replay_cap:
         X_all = X_all[-replay_cap:]
         Y_all = Y_all[-replay_cap:]
-    np.savez_compressed(ckpt_path, X=X_all, Y=Y_all)
+    atomic_write(ckpt_path, lambda f: np.savez_compressed(f, X=X_all, Y=Y_all))
     return X_all, Y_all
 
 
@@ -371,7 +379,7 @@ def run_backward_training(
         X_all, Y_all = _merge_replay_buffer(ckpt_dir / f"ckpt_turn{t}.npz", X_new, Y_new, replay_cap=replay_cap)
         net, rmse_log = _fit_mlp_adam(X_all, Y_all, epochs=180, seed=seed + t + round_num)
         vn.set_turn_net(t, net)
-        vn.save_binary(str(output_model))
+        _save_model(vn, output_model)
 
         total_dt = time.perf_counter() - t0
         cache.log_training_round(
