@@ -64,8 +64,8 @@ function setBellMetric(metric, btn) {
 function showHudTip(ev, title, rows) {
   const tip = document.getElementById('anaTooltip');
   if (!tip) return;
-  tip.innerHTML = `<div class="ht-title">${title}</div>` +
-      rows.map(([k, v, c]) => `<div class="ht-row"><span style="color:${c || '#98a2b3'}">${k}</span><b>${v}</b></div>`).join('');
+  tip.innerHTML = `<div class="ht-title">${esc(title)}</div>` +
+      rows.map(([k, v, c]) => `<div class="ht-row"><span style="color:${esc(c || '#98a2b3')}">${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
   tip.style.display = 'block';
   const x = Math.min(window.innerWidth - tip.offsetWidth - 14, ev.clientX + 14);
   const y = Math.min(window.innerHeight - tip.offsetHeight - 14, ev.clientY + 14);
@@ -79,7 +79,7 @@ function hideHudTip() {
 }
 
 function emptySvg(msg) {
-  return `<svg viewBox="0 0 600 220" width="100%" height="100%"><text x="300" y="110" text-anchor="middle" fill="#8b949e" font-size="13">${msg}</text></svg>`;
+  return `<svg viewBox="0 0 600 220" width="100%" height="100%"><text x="300" y="110" text-anchor="middle" fill="#8b949e" font-size="13">${esc(msg)}</text></svg>`;
 }
 
 function renderRichLineChart(containerId, series, yFmt, opts = {}) {
@@ -251,7 +251,7 @@ function renderStrategyChart(benchmarks) {
       curY -= hh;
       svg += `<rect x="${x}" y="${curY}" width="${bw}" height="${hh}" fill="${colors[k]}" opacity="0.88" class="strat-bar" data-bidx="${i}"/>`;
     }
-    svg += `<text x="${x + bw / 2}" y="${H - 12}" text-anchor="middle" fill="#98a2b3" font-size="10">${b.label.slice(0, 4)} R${b.round}</text>`;
+    svg += `<text x="${x + bw / 2}" y="${H - 12}" text-anchor="middle" fill="#98a2b3" font-size="10">${esc(b.label.slice(0, 4))} R${esc(b.round)}</text>`;
   });
   el.innerHTML = svg + '</svg>';
 
@@ -344,7 +344,7 @@ function renderActionHeatmap(actionMix) {
     HE: '#a78bfa', EX: '#3fb950', RE: '#f97316', BE: '#38bdf8', GL: '#fbbf24', DI: '#818cf8', AL: '#f472b6',
   };
 
-  let tbl = '<table><thead><tr><th>Turn</th><th>Visual Share</th>' + catList.map(k => `<th>${k}</th>`).join('') + '</tr></thead><tbody>';
+  let tbl = '<table><thead><tr><th>Turn</th><th>Visual Share</th>' + catList.map(k => `<th>${esc(k)}</th>`).join('') + '</tr></thead><tbody>';
   for (let t = 1; t <= 6; t++) {
     const m = actionMix[String(t)] || {};
     const tot = Object.values(m).reduce((a, b) => a + b, 0);
@@ -353,7 +353,7 @@ function renderActionHeatmap(actionMix) {
       const v = m[k] || 0;
       if (!v) return '';
       const pct = (v / tot * 100).toFixed(1);
-      return `<div style="width:${pct}%;background:${catColors[k] || '#6e7681'}" title="T${t} ${k}: ${v} (${pct}%)"></div>`;
+      return `<div style="width:${pct}%;background:${catColors[k] || '#6e7681'}" title="T${t} ${esc(k)}: ${v} (${pct}%)"></div>`;
     }).join('') + '</div>'
         : '<span style="color:var(--muted)">—</span>';
 
@@ -393,7 +393,7 @@ function renderInsights(data) {
   const t1Mix = data.action_mix['1'] || {};
   const t1Best = Object.entries(t1Mix).sort((a, b) => b[1] - a[1])[0];
   if (t1Best) {
-    pills.push(`Most frequent Turn-1 recommendation: <b>${t1Best[0]}</b> (${t1Best[1]} states)`);
+    pills.push(`Most frequent Turn-1 recommendation: <b>${esc(t1Best[0])}</b> (${t1Best[1]} states)`);
   }
 
   document.getElementById('anaInsights').innerHTML = pills.map(p => `<span class="insight-pill">${p}</span>`).join('');
@@ -446,7 +446,7 @@ async function runQuickBench() {
     await api('/api/run_benchmark', {num_games: 16});
     await loadAnalytics();
   } catch (e) {
-    alert(e.message);
+    toast(e.message, 'error');
   } finally {
     btn.disabled = false;
     btn.innerHTML = `${iconHtml('play_move')} Run Quick Benchmark (16 Games)`;

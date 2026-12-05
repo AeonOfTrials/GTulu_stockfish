@@ -4,6 +4,7 @@ import contextlib
 import copy
 import json
 import threading
+import traceback
 from pathlib import Path
 
 import gtulu as g
@@ -69,6 +70,7 @@ class CombatSession:
         self._search_gen = 0
         self._search_thread: threading.Thread | None = None
         self.last_analysis: dict | None = None
+        self.last_error: str | None = None      # last background-search failure, shown by the UI
 
         self.cfg = g.Config()
         self.mode = "dmg"
@@ -228,6 +230,7 @@ class CombatSession:
             self.turn_dmg = 0.0
             self.turn_log = []
             self.last_analysis = None
+            self.last_error = None
             self._undo_stack.clear()
 
     def current_objective(self) -> g.ObjectiveSpec:
@@ -431,6 +434,7 @@ class CombatSession:
             obj = self.current_objective()
             t_ms = int(time_limit_ms if time_limit_ms is not None else self.time_limit_ms)
             self.searching = True
+            self.last_error = None
             self.cancel_token.reset()
 
         cached = None if bypass_cache else self.cache.lookup(s_copy, cfg_copy, obj)
@@ -491,6 +495,11 @@ class CombatSession:
                         }
                 if not r_deep.cancelled:
                     self.cache.store(s_copy, cfg_copy, obj, r_deep)
+            except Exception as exc:            # a solver failure must not vanish silently
+                traceback.print_exc()
+                with self.lock:
+                    if gen == self._search_gen:
+                        self.last_error = f"{type(exc).__name__}: {exc}"
             finally:
                 with self.lock:
                     if gen == self._search_gen:
@@ -512,6 +521,7 @@ class CombatSession:
             obj = self.current_objective()
             t_ms = int(time_limit_ms if time_limit_ms is not None else self.time_limit_ms)
             self.searching = True
+            self.last_error = None
 
         try:
             if not bypass_cache:
@@ -673,6 +683,7 @@ class CombatSession:
                 "time_limit_ms": self.time_limit_ms,
                 "model_loaded": self.model_loaded,
                 "searching": self.searching,
+                "last_error": self.last_error,
                 "can_undo": len(self._undo_stack) > 0,
                 "cfg": {
                     "atk": self.cfg.atk,

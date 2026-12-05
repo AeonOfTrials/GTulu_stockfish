@@ -2,6 +2,8 @@ let snap = null;
 let presetsCache = [];
 let pollTimer = null;
 let needAst = 0, needRune = 0, selAst = [], selRunes = [], alterChoices = [];
+let lastShownError = null;
+const DISTINCT_RUNE_PHASES = ['awaiting_recast', 'awaiting_expand', 'awaiting_herald'];
 
 function cardCls(c) { return 'btn-' + c[0]; }
 
@@ -16,14 +18,18 @@ async function loadPresets() {
 function renderPresets() {
   const hubBox = document.getElementById('hubPresets');
   if (hubBox) {
-    hubBox.innerHTML = presetsCache.map((p, idx) =>
-      `<span class="hub-pill" onclick="loadPresetAndPlay(${idx})">${iconHtml('play_move')} ${p.name} (${p.initial_em} EM${p.has_e2 ? ' • E2' : ''})</span>`
-    ).join('');
+    hubBox.replaceChildren(...presetsCache.map((p, idx) => {
+      const pill = document.createElement('span');
+      pill.className = 'hub-pill';
+      pill.innerHTML = iconHtml('play_move');                       // trusted markup (icon)
+      pill.append(` ${p.name} (${p.initial_em} EM${p.has_e2 ? ' • E2' : ''})`);   // text node: names render literally
+      pill.addEventListener('click', () => loadPresetAndPlay(idx));
+      return pill;
+    }));
   }
   const sel = document.getElementById('presetSelect');
   if (sel) {
-    sel.innerHTML = '<option value="">-- Loadouts --</option>' +
-      presetsCache.map((p, idx) => `<option value="${idx}">${p.name}</option>`).join('');
+    sel.replaceChildren(new Option('-- Loadouts --', ''), ...presetsCache.map((p, idx) => new Option(p.name, String(idx))));
   }
 }
 
@@ -53,10 +59,18 @@ function applySelectedPreset() {
 }
 
 async function saveCurrentAsPreset() {
-  const name = prompt('Loadout name:');
-  if (!name) return;
+  const name = await promptModal({
+    title: 'Save loadout',
+    message: 'Name for the current setup. Saving under an existing name replaces that loadout.',
+    label: 'Loadout name',
+    placeholder: 'e.g. Mirror 65 + tentacle team',
+    confirmText: 'Save',
+  });
+  if (name === null) return;
+  const clean = name.trim();
+  if (!clean) { toast('Enter a name for the loadout.', 'error'); return; }
   const res = await api('/api/presets/save', {
-    name,
+    name: clean,
     initial_em: parseInt(document.getElementById('cfgEm').value || '0', 10),
     has_mirror: document.getElementById('cfgMirror').checked,
     has_e2: document.getElementById('cfgE2').checked,
@@ -69,6 +83,7 @@ async function saveCurrentAsPreset() {
   });
   presetsCache = res.presets;
   renderPresets();
+  toast(`Saved loadout "${clean}".`, 'ok');
 }
 
 async function refresh(autoTrigger = true) {
@@ -163,7 +178,7 @@ function render() {
   renderDeckTracker(st);
 
   document.getElementById('combatLog').innerHTML = snap.turn_log.slice().reverse().map(
-    x => `<div>T${x.turn}: <b>${x.event}</b>${x.dmg ? ` — ${Math.round(x.dmg).toLocaleString()} DMG` : ''}${x.hits ? ` (${x.hits} hits)` : ''}</div>`
+    x => `<div>T${esc(x.turn)}: <b>${esc(x.event)}</b>${x.dmg ? ` — ${Math.round(x.dmg).toLocaleString()} DMG` : ''}${x.hits ? ` (${x.hits} hits)` : ''}</div>`
   ).join('');
 
   document.getElementById('readyPanel').style.display = (snap.phase === 'ready') ? 'block' : 'none';
@@ -172,16 +187,22 @@ function render() {
 
   if (snap.phase === 'ready') {
     document.getElementById('handAstBox').innerHTML = st.hand_asterisms.map(
-      c => `<button class="${cardCls(c)}" onclick="execMove('PLAY ${c}')">${iconHtml(SET_ICON_KEY[c[0]])} ${c}</button>`
+      c => `<button class="${cardCls(c)}" data-action="PLAY ${esc(c)}">${iconHtml(SET_ICON_KEY[c[0]])} ${esc(c)}</button>`
     ).join('');
     document.getElementById('handRuneBox').innerHTML = st.hand_runes.map(
-      r => `<button class="btn-R" ${r.cost_tier === 5 && !r.affordable ? 'disabled' : ''} onclick="execMove('${r.cost_tier === 0 ? 'RUNE ' + r.code + '(0)' : 'RUNE ' + r.code}')">${iconHtml(RUNE_ICON_KEY[r.code])} ${RUNE_NAMES[r.code]} (${r.effective_cost})</button>`
+      r => `<button class="btn-R" ${r.cost_tier === 5 && !r.affordable ? 'disabled' : ''} data-action="${esc(r.cost_tier === 0 ? 'RUNE ' + r.code + '(0)' : 'RUNE ' + r.code)}">${iconHtml(RUNE_ICON_KEY[r.code])} ${esc(RUNE_NAMES[r.code])} (${r.effective_cost})</button>`
     ).join('');
   } else if (snap.phase !== 'finished') {
     setupInputPanel();
   } else {
     document.getElementById('finalSummary').textContent =
       `${maxT}-Turn Total DMG: ${Math.round(snap.totals.total_dmg).toLocaleString()} | Total Hits: ${snap.totals.total_hits} | 15-Hit Forbidden Pursuits: ${snap.totals.forbidden_count}`;
+  }
+  if (snap.last_error && snap.last_error !== lastShownError) {
+    lastShownError = snap.last_error;
+    toast('Search failed: ' + snap.last_error, 'error');
+  } else if (!snap.last_error) {
+    lastShownError = null;
   }
   renderAnalysis();
 }
@@ -212,10 +233,30 @@ function setupInputPanel() {
   document.getElementById('runePickerSection').style.display = needRune > 0 ? 'block' : 'none';
   document.getElementById('astNeed').textContent = `${selAst.length}/${needAst}`;
   document.getElementById('runeNeed').textContent = `${selRunes.length}/${needRune}`;
-  document.getElementById('astTray').innerHTML = selAst.map((c, i) => `<span class="chip ${cardCls(c)}" onclick="selAst.splice(${i},1);setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${c} ×</span>`).join('');
-  document.getElementById('runeTray').innerHTML = selRunes.map((r, i) => `<span class="chip btn-R" onclick="selRunes.splice(${i},1);setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${r} ×</span>`).join('');
-  document.getElementById('astButtons').innerHTML = CARDS.map(c => `<button class="${cardCls(c)}" ${selAst.length >= needAst ? 'disabled' : ''} onclick="selAst.push('${c}');setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${c}</button>`).join('');
-  document.getElementById('runeButtons').innerHTML = RUNES.map(r => `<button class="btn-R" ${selRunes.length >= needRune ? 'disabled' : ''} onclick="selRunes.push('${r}');setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${r} (${RUNE_NAMES[r]})</button>`).join('');
+  document.getElementById('astTray').innerHTML = selAst.map((c, i) => `<span class="chip ${esc(cardCls(c))}" onclick="selAst.splice(${i},1);setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${esc(c)} ×</span>`).join('');
+  document.getElementById('runeTray').innerHTML = selRunes.map((r, i) => `<span class="chip btn-R" onclick="selRunes.splice(${i},1);setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${esc(r)} ×</span>`).join('');
+
+  // Only offer what can actually be drawn: copies left in the draw pile (plus the discard pile when this draw reshuffles).
+  const stP = snap.state;
+  const reshuffle = needAst > 0 && needAst > stP.total_draw;
+  const left = {};
+  for (const c of CARDS) left[c] = (stP.draw_hist[c] || 0) + (reshuffle ? (stP.discard_hist[c] || 0) : 0);
+  for (const c of selAst) if (c in left) left[c] -= 1;
+  document.getElementById('astHint').textContent = reshuffle
+    ? `Only ${stP.total_draw} card(s) left in the draw pile: enter those first, the rest comes from the reshuffled discard pile.`
+    : '';
+  document.getElementById('astButtons').innerHTML = CARDS.map(c => {
+    const n = left[c];
+    const off = selAst.length >= needAst || n <= 0;
+    return `<button class="${cardCls(c)}" ${off ? 'disabled' : ''} title="${n} left" onclick="selAst.push('${c}');setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${c}<small class="left">×${n}</small></button>`;
+  }).join('');
+
+  const distinct = DISTINCT_RUNE_PHASES.includes(p);          // Herald / Expand / Recast offer distinct runes
+  document.getElementById('runeHint').textContent = distinct ? 'These runes are all different - each one can be picked once.' : '';
+  document.getElementById('runeButtons').innerHTML = RUNES.map(r => {
+    const off = selRunes.length >= needRune || (distinct && selRunes.includes(r));
+    return `<button class="btn-R" ${off ? 'disabled' : ''} onclick="selRunes.push('${r}');setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${r} (${RUNE_NAMES[r]})</button>`;
+  }).join('');
 }
 
 function clearPending() { selAst = []; selRunes = []; alterChoices = []; document.getElementById('quickText').value = ''; setupInputPanel(); }
@@ -242,11 +283,19 @@ async function submitPending() {
     }
     clearPending();
     await refresh(true);
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function pickHerald(r) { await api('/api/resolve_herald', { chosen: r }); clearPending(); await refresh(true); }
-async function execMove(actionStr) { try { clearPending(); await api('/api/play', { action: actionStr }); await refresh(true); } catch (e) { alert(e.message); } }
+async function execMove(actionStr) {
+  try {
+    clearPending();
+    await api('/api/play', { action: actionStr });
+    await refresh(true);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
 
 async function startAnalyze(bypassCache) {
   if (snap.phase !== 'ready') return;
@@ -286,10 +335,10 @@ function renderAnalysis() {
   document.getElementById('analysisMeta').textContent = status;
   tbody.innerHTML = a.ranked.slice(0, 10).map((r, i) => `
     <tr class="${i === 0 ? 'top-pick' : ''}">
-      <td>${i + 1}</td><td><b>${actionIconHtml(r.action)} ${r.action}</b></td><td>${Math.round(r.total_dmg).toLocaleString()}</td>
+      <td>${i + 1}</td><td><b>${actionIconHtml(r.action)} ${esc(r.action)}</b></td><td>${Math.round(r.total_dmg).toLocaleString()}</td>
       <td>${Math.round(r.turn_dmg).toLocaleString()}</td><td>${r.turn_hits.toFixed(2)}</td>
       <td>${(r.prob_15_hits * 100).toFixed(1)}%</td><td>${r.end_em.toFixed(1)}</td>
-      <td><button onclick="execMove('${r.action}')" ${snap.phase !== 'ready' ? 'disabled' : ''}>${iconHtml('play_move')} Play</button></td>
+      <td><button data-action="${esc(r.action)}" ${snap.phase !== 'ready' ? 'disabled' : ''}>${iconHtml('play_move')} Play</button></td>
     </tr>
   `).join('');
 }
@@ -318,3 +367,14 @@ async function exportSave() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `gtulu_t${snap.state.turn}.json`; a.click();
 }
 async function importSave(file) { if (!file) return; await api('/api/import', { raw: await file.text() }); clearPending(); await refresh(false); }
+
+// One delegated handler per container instead of inline onclick="...${data}..." strings.
+function onMoveClick(ev) {
+  const b = ev.target.closest('button[data-action]');
+  if (b && !b.disabled) execMove(b.dataset.action);
+}
+document.addEventListener('DOMContentLoaded', () => {
+  for (const id of ['handAstBox', 'handRuneBox', 'rankBody']) {
+    document.getElementById(id).addEventListener('click', onMoveClick);
+  }
+});

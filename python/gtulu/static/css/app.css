@@ -1579,3 +1579,51 @@ tr.top-pick { background: rgba(63, 185, 80, .14); }
 .md-table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
 .md-table th { background: rgba(12, 16, 22, .85); color: #9ecbff; }
+/* ==================== TOASTS, MODAL FIELDS, FOCUS (UI-3) ==================== */
+#toastStack {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #141a24;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+}
+
+.toast-error { border-left-color: var(--red); }
+.toast-ok { border-left-color: var(--green); }
+.toast-info { border-left-color: var(--blue); }
+.toast-msg { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.toast-close { background: transparent; border: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 0 4px; }
+
+.modal-title { color: #fde68a; margin: 0 0 8px 0; font-size: 14px; text-transform: none; letter-spacing: 0; }
+.modal-text { margin: 0 0 16px 0; font-size: 13px; color: #d0d7de; line-height: 1.5; }
+.modal-input { width: 100%; margin: 0 0 16px 0; padding: 7px 9px; font-size: 13px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.picker-hint { font-size: 11.5px; color: #fde68a; min-height: 0; margin: 4px 0; }
+.picker-hint:empty { display: none; }
+.picker-grid button small.left { margin-left: 4px; font-weight: 600; opacity: .75; }
+
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 2px solid #9ecbff;
+  outline-offset: 2px;
+}

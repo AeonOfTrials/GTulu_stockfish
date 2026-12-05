@@ -55,7 +55,7 @@ let versionInfoCache = null;
 function iconHtml(key, extraClass = '') {
   const url = customIcons[key];
   if (url) {
-    return `<img class="ui-icon ${extraClass}" src="${url}" alt="" />`;
+    return `<img class="ui-icon ${esc(extraClass)}" src="${esc(url)}" alt="" />`;
   }
   const fb = DEFAULT_ICONS[key] || '';
   return fb ? `<span class="ui-emoji ${extraClass}">${fb}</span>` : '';
@@ -88,9 +88,19 @@ async function api(url, body = null) {
   const opts = body !== null
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : {};
-  const res = await fetch(url, opts);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Request failed');
+  let res;
+  try {
+    res = await fetch(url, opts);
+  } catch (e) {
+    throw new Error('Cannot reach the GTulu server - is it still running?');
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (e) {
+    if (res.ok) throw new Error('The server sent an unreadable response.');
+  }
+  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status} ${res.statusText})`);
   return data;
 }
 
@@ -238,7 +248,7 @@ function switchView(v) {
 }
 
 function escapeHtml(str) {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return esc(str);   // escapes & < > " ' (ui.js)
 }
 
 function inlineMd(text) {
@@ -246,15 +256,17 @@ function inlineMd(text) {
   s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  // `s` is already escaped, so label/href cannot contain raw quotes or angle brackets.
   s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, href) => {
-    const cleanHref = href.trim();
-    if (cleanHref.startsWith('http://') || cleanHref.startsWith('https://')) {
-      return `<a href="${cleanHref}" target="_blank" rel="noopener">${label}</a>`;
+    const h = href.trim();
+    if (/^https?:\/\//i.test(h)) {
+      return `<a href="${h}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     }
-    if (cleanHref === 'docs/' || cleanHref === 'docs') {
-      return `<a href="#doc" onclick="openDocViewer('docs/01_Architecture.md'); return false;">${label}</a>`;
+    if (/^[\w./-]+$/.test(h)) {                       // repo-relative document: opened by the built-in viewer
+      const doc = (h === 'docs/' || h === 'docs') ? 'docs/01_Architecture.md' : h;
+      return `<a href="#doc" data-doc="${doc}">${label}</a>`;
     }
-    return `<a href="#doc" onclick="openDocViewer('${cleanHref.replace(/'/g, '')}'); return false;">${label}</a>`;
+    return `${label} (${h})`;                          // javascript:, data:, odd characters -> plain text
   });
   return s;
 }
@@ -399,6 +411,12 @@ function closeSpoiler() {
   if (box) box.style.display = 'none';
 }
 document.addEventListener('click', (ev) => {
+  const docLink = ev.target.closest && ev.target.closest('a[data-doc]');
+  if (docLink) {
+    ev.preventDefault();
+    openDocViewer(docLink.dataset.doc);
+    return;
+  }
   const pop = document.getElementById('changelogSpoiler');
   const trigger = document.getElementById('metaMid');
   if (pop && pop.style.display === 'block' && !pop.contains(ev.target) && ev.target !== trigger) {
@@ -416,7 +434,7 @@ async function renderChangelogPage() {
     const chronoIdx = entries.length - 1 - listIdx;
     return `
       <div class="changelog-entry" data-cidx="${chronoIdx}" onclick="focusRoadmapIndex(${chronoIdx})">
-        <h4>v${entry.version} — ${entry.title} <span style="color:var(--muted);font-weight:400;font-size:11px">(${entry.date})</span></h4>
+        <h4>v${esc(entry.version)} — ${esc(entry.title)} <span style="color:var(--muted);font-weight:400;font-size:11px">(${esc(entry.date)})</span></h4>
         <ul>${entry.highlights.map(h => renderHighlightItem(h)).join('')}</ul>
       </div>
     `;
@@ -430,7 +448,8 @@ async function reloadModel() {
   const res = await api('/api/reload_model', {});
   if (currentView === 'live') await refresh(false);
   else if (currentView === 'hub') await loadHubSummary();
-  alert(res.model_loaded ? 'Reloaded value_model.bin!' : 'No value_model.bin found yet.');
+  toast(res.model_loaded ? 'Reloaded value_model.bin.' : 'No value_model.bin found yet - run the offline trainer first.',
+        res.model_loaded ? 'ok' : 'info');
 }
 
 // Global floating viewport-clamped tooltip for all [data-tip] (?) icons

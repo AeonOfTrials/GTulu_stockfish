@@ -64,7 +64,7 @@ async function startTraining() {
       break_mins: parseFloat(document.getElementById('trBreakLen').value || '5'),
     });
     pollTrainingStatus();
-  } catch (e) { alert(e.message); }
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function sendTrainCmd(cmd) {

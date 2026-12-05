@@ -2,6 +2,8 @@ let dbCurrentPane = 'overview';
 let dbTableOffset = 0;
 const DB_PAGE_SIZE = 25;
 let dbPendingConfirmFn = null;
+let dbRows = [];
+let dbRowsTable = 'cache';
 
 const DB_PANE_TITLES = {
     overview: 'Database & Storage Overview',
@@ -97,6 +99,8 @@ async function loadDbTable() {
     document.getElementById('dbTableStale').parentElement.style.display = (tbl === 'cache') ? 'inline-flex' : 'none';
 
     const res = await api(`/api/db/table?name=${encodeURIComponent(tbl)}&limit=${DB_PAGE_SIZE}&offset=${dbTableOffset}&turn=${tf}&stale=${stale}&q=${encodeURIComponent(q)}`);
+    dbRows = res.rows;
+    dbRowsTable = tbl;
     const start = res.total ? (dbTableOffset + 1) : 0;
     const end = Math.min(res.total, dbTableOffset + res.rows.length);
     document.getElementById('dbPageInfo').textContent = `${start}–${end} / ${res.total}`;
@@ -111,25 +115,29 @@ async function loadDbTable() {
 
     if (tbl === 'cache') {
         wrap.innerHTML = '<table><thead><tr><th>Turn</th><th>Hash</th><th>EM</th><th>E2</th><th>Top Move</th><th>6T DMG</th><th>Hits</th><th>Pass</th><th>Ver</th></tr></thead><tbody>' +
-            res.rows.map(r => `
-        <tr class="clickable-row" onclick='inspectDbRow("cache", ${JSON.stringify(r).replace(/'/g, "&#39;")})'>
-          <td><b>T${r.turn}</b></td>
-          <td style="font-family:Consolas,monospace">${r.zobrist_hex.slice(0, 10)}…</td>
-          <td>${r.em >= 0 ? r.em : '—'}</td>
+            res.rows.map((r, i) => `
+        <tr class="clickable-row" data-row="${i}">
+          <td><b>T${esc(r.turn)}</b></td>
+          <td style="font-family:Consolas,monospace">${esc(String(r.zobrist_hex).slice(0, 10))}…</td>
+          <td>${r.em >= 0 ? esc(r.em) : '—'}</td>
           <td>${r.has_e2 ? 'Yes' : 'No'}</td>
-          <td><b>${r.top_action}</b></td>
+          <td><b>${esc(r.top_action)}</b></td>
           <td>${Math.round(r.top_dmg).toLocaleString()}</td>
-          <td>${r.top_hits.toFixed(2)}</td>
-          <td>P${r.completed_pass}</td>
-          <td>${r.stale ? `<span class="badge warn">v${r.engine_version}</span>` : `v${r.engine_version}`}</td>
+          <td>${Number(r.top_hits).toFixed(2)}</td>
+          <td>P${esc(r.completed_pass)}</td>
+          <td>${r.stale ? `<span class="badge warn">v${esc(r.engine_version)}</span>` : `v${esc(r.engine_version)}`}</td>
         </tr>
       `).join('') + '</tbody></table>';
     } else {
         const cols = Object.keys(res.rows[0]);
-        wrap.innerHTML = '<table><thead><tr>' + cols.map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>' +
-            res.rows.map(r => `<tr class="clickable-row" onclick='inspectDbRow("${tbl}", ${JSON.stringify(r).replace(/'/g, "&#39;")})'>` +
-                cols.map(c => `<td>${r[c]}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
+        wrap.innerHTML = '<table><thead><tr>' + cols.map(c => `<th>${esc(c)}</th>`).join('') + '</tr></thead><tbody>' +
+            res.rows.map((r, i) => `<tr class="clickable-row" data-row="${i}">` +
+                cols.map(c => `<td>${esc(r[c])}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
     }
+    wrap.onclick = ev => {
+        const tr = ev.target.closest('tr[data-row]');
+        if (tr) inspectDbRow(dbRowsTable, dbRows[Number(tr.dataset.row)]);
+    };
 }
 
 function pageDbTable(delta) {
@@ -143,27 +151,28 @@ function inspectDbRow(tbl, r) {
     if (tbl === 'cache') {
         box.innerHTML = `
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
-        <div><b style="color:#fde68a">Cached State</b> • T${r.turn} • ${r.em >= 0 ? r.em + ' EM' : '? EM'} • ${r.has_e2 ? 'E2' : 'No E2'}</div>
+        <div><b style="color:#fde68a">Cached State</b> • T${esc(r.turn)} • ${r.em >= 0 ? esc(r.em) + ' EM' : '? EM'} • ${r.has_e2 ? 'E2' : 'No E2'}</div>
         <div class="row">
-          <button class="btn-danger" onclick="deleteSingleCacheRow('${r.zobrist_hex}','${r.cfg_sig}')">Delete</button>
+          <button class="btn-danger" id="dbDeleteRowBtn">Delete</button>
           <button onclick="document.getElementById('dbRowInspector').style.display='none'">×</button>
         </div>
       </div>
-      <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Hash: <code>${r.zobrist_hex}</code> | Cfg: <code>${r.cfg_sig}</code></div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Hash: <code>${esc(r.zobrist_hex)}</code> | Cfg: <code>${esc(r.cfg_sig)}</code></div>
       <table><thead><tr><th>#</th><th>Action</th><th>6T DMG</th><th>Hits</th><th>P(15)</th><th>End EM</th></tr></thead><tbody>
         ${(r.ranked || []).map((m, idx) => `
-          <tr class="${idx === 0 ? 'top-pick' : ''}"><td>${idx + 1}</td><td><b>${actionIconHtml(m.action)} ${m.action}</b></td><td>${Math.round(m.total_dmg).toLocaleString()}</td><td>${Number(m.turn_hits).toFixed(2)}</td><td>${(Number(m.prob_15_hits) * 100).toFixed(1)}%</td><td>${Number(m.end_em).toFixed(1)}</td></tr>
+          <tr class="${idx === 0 ? 'top-pick' : ''}"><td>${idx + 1}</td><td><b>${actionIconHtml(m.action)} ${esc(m.action)}</b></td><td>${Math.round(m.total_dmg).toLocaleString()}</td><td>${Number(m.turn_hits).toFixed(2)}</td><td>${(Number(m.prob_15_hits) * 100).toFixed(1)}%</td><td>${Number(m.end_em).toFixed(1)}</td></tr>
         `).join('')}
       </tbody></table>
     `;
+        document.getElementById('dbDeleteRowBtn').addEventListener('click', () => deleteSingleCacheRow(r.zobrist_hex, r.cfg_sig));
     } else {
         box.innerHTML = `
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
-        <b style="color:#fde68a">Row Details (${tbl})</b>
+        <b style="color:#fde68a">Row Details (${esc(tbl)})</b>
         <button onclick="document.getElementById('dbRowInspector').style.display='none'">×</button>
       </div>
       <table><tbody>
-        ${Object.entries(r).map(([k, v]) => `<tr><td style="color:var(--muted)">${k}</td><td><code>${escapeHtml(String(v))}</code></td></tr>`).join('')}
+        ${Object.entries(r).map(([k, v]) => `<tr><td style="color:var(--muted)">${esc(k)}</td><td><code>${esc(String(v))}</code></td></tr>`).join('')}
       </tbody></table>
     `;
     }

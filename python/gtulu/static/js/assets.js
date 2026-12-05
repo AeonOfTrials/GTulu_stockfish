@@ -67,14 +67,14 @@ async function loadAssetsStudio() {
         return `
           <div class="asset-thumb">
             <div class="at-media">
-              <img src="${url}?t=${Date.now()}" alt="" />
+              <img src="${esc(url)}?t=${Date.now()}" alt="" />
               <div class="at-overlay-name">
                 <span class="at-marquee-span">${escapeHtml(fname)}</span>
               </div>
             </div>
             <div class="at-actions">
               <button class="btn-primary btn-set" onclick="setWallpaperNow(${idx})" title="Set as active background">Set</button>
-              <button class="btn-danger" onclick="deleteWallpaper('${fname.replace(/'/g, "\\'")}')" title="Delete wallpaper">×</button>
+              <button class="btn-danger" data-del-wall="${esc(fname)}" title="Delete wallpaper">×</button>
             </div>
           </div>
         `;
@@ -109,18 +109,28 @@ async function loadAssetsStudio() {
           <div>
             <b>${escapeHtml(p.name)}</b>
             <div style="font-size:11px;color:var(--muted)">
-              ATK: ${p.atk} • DEF: ${p.def_stat} • EM: ${p.initial_em} • E2: ${p.has_e2 ? 'Yes' : 'No'} • Mirror: ${p.has_mirror ? 'Yes' : 'No'} •
-              Tent: ${p.base_tentacle_dmg} (+${Math.round((p.tentacle_dmg_bonus_pct || 0) * 100)}%) • ${p.horizon_turns || 6}T (${p.mode || 'dmg'})
+              ATK: ${esc(p.atk)} • DEF: ${esc(p.def_stat)} • EM: ${esc(p.initial_em)} • E2: ${p.has_e2 ? 'Yes' : 'No'} • Mirror: ${p.has_mirror ? 'Yes' : 'No'} •
+              Tent: ${esc(p.base_tentacle_dmg)} (+${Math.round((p.tentacle_dmg_bonus_pct || 0) * 100)}%) • ${esc(p.horizon_turns || 6)}T (${esc(p.mode || 'dmg')})
             </div>
           </div>
           <div class="row">
             <button onclick="openLoadoutEditor(${idx})">Edit</button>
             <button class="btn-primary" onclick="loadPresetFromAssets(${idx})">Load in Advisor</button>
-            <button class="btn-danger" onclick="deletePresetFromAssets('${p.name.replace(/'/g, "\\'")}')">Delete</button>
+            <button class="btn-danger" data-del-preset="${esc(p.name)}">Delete</button>
           </div>
         </div>
       `).join('')
       : '<span style="color:var(--muted)">No saved loadouts yet.</span>';
+
+  // Delegated handlers: names never travel through inline onclick="...'${name}'..." strings.
+  document.getElementById('asBgGallery').onclick = ev => {
+    const b = ev.target.closest('[data-del-wall]');
+    if (b) deleteWallpaper(b.dataset.delWall);
+  };
+  document.getElementById('asPresetsList').onclick = ev => {
+    const b = ev.target.closest('[data-del-preset]');
+    if (b) deletePresetFromAssets(b.dataset.delPreset);
+  };
 }
 
 function setWallpaperNow(idx) {
@@ -169,7 +179,7 @@ function closeLoadoutEditor() {
 async function saveLoadoutEditor() {
   const newName = document.getElementById('asEdName').value.trim();
   if (!newName) {
-    alert('Loadout name cannot be empty.');
+    toast('Loadout name cannot be empty.', 'error');
     return;
   }
   const em = parseInt(document.getElementById('asEdEm').value || '0', 10);

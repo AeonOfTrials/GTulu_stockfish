@@ -105,6 +105,7 @@ def test_web_ui_hub_backgrounds_presets_and_analytics(tmp_path):
             assert "compile_date" in ver and len(ver["changelog"]) >= 1
 
         for asset in ("/static/css/app.css",
+                      "/static/js/ui.js",
                       "/static/js/api.js",
                       "/static/js/live.js",
                       "/static/js/train.js",
