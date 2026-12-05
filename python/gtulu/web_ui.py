@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import re
 import argparse
 import json
@@ -21,6 +22,60 @@ from gtulu.training_manager import TrainingProcessManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ICON_EXTS = (".svg", ".png", ".webp", ".ico")
+
+MAX_BODY_BYTES = 48 * 1024 * 1024  # a 25 MB wallpaper upload is ~34 MB as base64 JSON
+
+# The UI still uses inline event handlers, hence 'unsafe-inline' for scripts (tighten with ARCH-1).
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+    "form-action 'none'; frame-ancestors 'none'"
+)
+
+
+def _split_host_port(netloc: str) -> tuple[str, int | None]:
+    """'localhost:8765' -> ('localhost', 8765); '[::1]:8765' -> ('[::1]', 8765); 'host' -> ('host', None)."""
+    netloc = netloc.strip()
+    try:
+        if netloc.startswith("["):
+            host, _, rest = netloc.partition("]")
+            host += "]"
+            return host, (int(rest[1:]) if rest.startswith(":") and rest[1:] else None)
+        if netloc.count(":") == 1:
+            host, _, port = netloc.partition(":")
+            return host, int(port)
+    except ValueError:
+        return netloc, -1
+    return netloc, None
+
+
+def _host_allowed(netloc: str, bind_host: str, port: int) -> bool:
+    """Accept only the names this local app is meant to be reached by (blocks DNS-rebinding pages)."""
+    host, host_port = _split_host_port(netloc)
+    if (80 if host_port is None else host_port) != port:
+        return False
+    host = host.lower()
+    wildcard = bind_host in ("", "0.0.0.0", "::")
+    allowed = {"127.0.0.1", "localhost", "[::1]"}
+    if not wildcard:
+        allowed.add(bind_host.lower())
+        allowed.add(f"[{bind_host.lower()}]")
+    if host in allowed:
+        return True
+    if wildcard:  # LAN mode: an IP literal cannot come from a DNS-rebinding page (those need a DNS name)
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+            return True
+        except ValueError:
+            return False
+    return False
+
+
+def _same_origin(origin: str, host_header: str | None, bind_host: str, port: int) -> bool:
+    parts = urllib.parse.urlsplit(origin)  # "null" (sandboxed / file:// pages) has no scheme -> rejected
+    if parts.scheme != "http" or not parts.netloc or not _host_allowed(parts.netloc, bind_host, port):
+        return False
+    return host_header is None or parts.netloc.lower() == host_header.strip().lower()
 
 
 def list_background_pngs(bg_dir: Path = ASSETS_BG_DIR) -> list[str]:
@@ -61,11 +116,18 @@ def make_handler(
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
+        def _security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+
         def _send_json(self, code: int, payload: Any) -> None:
             raw = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self._security_headers()
             self.end_headers()
             self.wfile.write(raw)
 
@@ -75,6 +137,10 @@ def make_handler(
             self.send_header("Content-Length", str(len(data)))
             if download_name:
                 self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
+            if ctype.startswith("text/html"):
+                self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+                self.send_header("Cache-Control", "no-store")
+            self._security_headers()
             self.end_headers()
             self.wfile.write(data)
 
@@ -83,7 +149,40 @@ def make_handler(
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return json.loads(raw.decode("utf-8"))
 
+        def _guard(self, *, post: bool) -> bool:
+            """SEC-1: only this app's own pages may talk to the local API. Sends the error response itself."""
+            bind_host, port = self.server.server_address[:2]
+            host_header = self.headers.get("Host")
+            problem: tuple[int, str] | None = None
+            if host_header is not None and not _host_allowed(host_header, bind_host, port):
+                problem = (HTTPStatus.FORBIDDEN, "Host header not allowed (this is a local-only app)")
+            elif self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+                problem = (HTTPStatus.FORBIDDEN, "Cross-site requests are not allowed")
+            elif post:
+                origin = self.headers.get("Origin")
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if origin is not None and not _same_origin(origin, host_header, bind_host, port):
+                    problem = (HTTPStatus.FORBIDDEN, "Cross-origin requests are not allowed")
+                elif ctype != "application/json":
+                    problem = (HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "POST bodies must be application/json")
+            if problem is not None:
+                self._send_json(problem[0], {"error": problem[1]})
+                return False
+            return True
+
         def do_GET(self) -> None:
+            if not self._guard(post=False):
+                return
+            try:
+                self._handle_get()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the browser went away mid-response
+            except (ValueError, KeyError) as exc:  # bad query parameters
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(exc).__name__}: {exc}"})
+
+        def _handle_get(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             qs = urllib.parse.parse_qs(parsed.query)
@@ -108,8 +207,6 @@ def make_handler(
                           "compile_time": ""}
                 info["engine_version"] = info.get("version", APP_VERSION)
                 info["version"] = APP_VERSION
-                info["changelog"] = CHANGELOG
-                self._send_json(HTTPStatus.OK, info)
                 info["changelog"] = CHANGELOG
                 self._send_json(HTTPStatus.OK, info)
             elif path == "/api/doc":
@@ -212,6 +309,17 @@ def make_handler(
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:
+            if not self._guard(post=True):
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+                return
+            if length < 0 or length > MAX_BODY_BYTES:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                                {"error": f"Request body too large (limit {MAX_BODY_BYTES // (1024 * 1024)} MB)"})
+                return
             try:
                 body = self._read_json()
                 path = urllib.parse.urlparse(self.path).path
