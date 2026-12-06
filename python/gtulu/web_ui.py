@@ -15,7 +15,7 @@ from typing import Any
 
 import gtulu as g
 from gtulu.changelog import APP_VERSION, CHANGELOG
-from gtulu.config import ASSETS_BG_DIR, ASSETS_ICONS_DIR, ROOT_DIR, PresetStore
+from gtulu.config import ASSETS_BG_DIR, ASSETS_ICONS_DIR, DEFAULT_COMBAT, ROOT_DIR, PresetStore
 from gtulu.replay_solver import solve_fixed_seed
 from gtulu.session import CombatSession
 from gtulu.training_manager import TrainingProcessManager
@@ -325,18 +325,19 @@ def make_handler(
                 path = urllib.parse.urlparse(self.path).path
 
                 if path == "/api/new":
+                    d = DEFAULT_COMBAT
                     session.new_combat(
-                        initial_em=body.get("initial_em", 25),
+                        initial_em=body.get("initial_em", d["initial_em"]),
                         has_mirror=body.get("has_mirror"),
-                        has_e2=body.get("has_e2", False),
-                        base_tentacle_dmg=body.get("base_tentacle_dmg", 0.0),
-                        tentacle_dmg_bonus_pct=body.get("tentacle_dmg_bonus_pct", 0.0),
-                        atk=body.get("atk", 194.0),
-                        def_stat=body.get("def_stat", 108.0),
-                        mode=body.get("mode", "dmg"),
-                        horizon_turns=body.get("horizon_turns", 6),
+                        has_e2=body.get("has_e2", d["has_e2"]),
+                        base_tentacle_dmg=body.get("base_tentacle_dmg", d["base_tentacle_dmg"]),
+                        tentacle_dmg_bonus_pct=body.get("tentacle_dmg_bonus_pct", d["tentacle_dmg_bonus_pct"]),
+                        atk=body.get("atk", d["atk"]),
+                        def_stat=body.get("def_stat", d["def_stat"]),
+                        mode=body.get("mode", d["mode"]),
+                        horizon_turns=body.get("horizon_turns", d["horizon_turns"]),
                         custom_weights=body.get("custom_weights"),
-                        time_limit_ms=body.get("time_limit_ms", 2500),
+                        time_limit_ms=body.get("time_limit_ms", d["time_limit_ms"]),
                     )
                     self._send_json(HTTPStatus.OK, {"ok": True})
                 elif path == "/api/draw_turn":

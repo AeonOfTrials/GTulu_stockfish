@@ -10,7 +10,12 @@ function scheduleTrainPoll(ms) {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && trainWasRunning) pollTrainingStatus();
+  if (document.hidden) {
+    clearTimeout(trainPollHandle);
+    trainPollHandle = null;
+  } else if (trainWasRunning) {
+    pollTrainingStatus();
+  }
 });
 let trLastLogsOpen = false;
 

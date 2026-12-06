@@ -255,3 +255,77 @@ def test_training_status_polling_pauses_while_the_tab_is_hidden(page, app):
     page.wait_for_timeout(700)
     assert len(calls) >= 1
     assert page.errors == []
+
+
+# ---------------------------------------------------------------- UI-1
+CUSTOM_SETUP = {"initial_em": 40, "has_e2": False, "atk": 220, "def_stat": 120, "base_tentacle_dmg": 50,
+                "tentacle_dmg_bonus_pct": 0.25, "horizon_turns": 4, "mode": "hits"}
+
+
+def form_values(page):
+    return page.evaluate("""() => Object.fromEntries(
+        ['cfgEm','cfgTent','cfgTentPct','cfgAtk','cfgDef','cfgHorizon','cfgMode'].map(id => [id, document.getElementById(id).value])
+        .concat([['cfgE2', document.getElementById('cfgE2').checked], ['cfgMirror', document.getElementById('cfgMirror').checked]]))""")
+
+
+def test_form_shows_the_running_combats_setup_after_a_reload(page, app):
+    app["session"].new_combat(**CUSTOM_SETUP)
+    open_live(page, app)
+    wait_until(page, "document.getElementById('cfgEm').value === '40'")
+    f = form_values(page)
+    assert (f["cfgEm"], f["cfgE2"], f["cfgAtk"], f["cfgDef"], f["cfgTent"], f["cfgTentPct"], f["cfgHorizon"], f["cfgMode"]) == \
+           ("40", False, "220", "120", "50", "25", "4", "hits")
+    pill = page.inner_text("#cfgPill")
+    assert "EM 40" in pill and "no E2" in pill and "4T" in pill and "Max hits" in pill
+    assert not page.is_visible("#cfgDirtyBadge")
+    assert page.errors == []
+
+
+def test_unapplied_changes_badge_and_edits_survive_polling(page, app):
+    start_slow_search(page, app, think_ms=5000)                    # polls every 250 ms
+    wait_until(page, "document.getElementById('cfgEm').value === '25'")
+    assert not page.is_visible("#cfgDirtyBadge")
+    page.fill("#cfgEm", "3")
+    assert page.is_visible("#cfgDirtyBadge")
+    page.wait_for_timeout(900)                                     # several polls must not overwrite the field
+    assert page.input_value("#cfgEm") == "3"
+    page.fill("#cfgEm", "25")                                      # back to the running setup -> nothing unapplied
+    assert not page.is_visible("#cfgDirtyBadge")
+
+
+def test_mirror_is_ticked_automatically_above_50_em(page, app):
+    open_live(page, app)
+    wait_until(page, "document.getElementById('cfgEm').value !== ''")
+    page.fill("#cfgEm", "60")
+    assert page.is_checked("#cfgMirror") and page.is_disabled("#cfgMirror")
+    page.fill("#cfgEm", "30")
+    assert page.is_enabled("#cfgMirror")
+
+
+def test_start_new_combat_asks_before_discarding_a_combat_in_progress(page, app):
+    ready_hand(app)                                                # a hand has been entered: a combat is in progress
+    open_live(page, app)
+    wait_until(page, "document.getElementById('handAstBox').children.length > 0")
+    page.click("text=Start New Combat")
+    page.wait_for_selector(".app-modal .modal-box")
+    assert "Start a new combat?" in page.inner_text(".app-modal .modal-box")
+    page.keyboard.press("Escape")                                  # keep playing
+    assert page.locator(".app-modal").count() == 0
+    assert app["session"].snapshot_dict()["can_undo"] is True
+    page.click("text=Start New Combat")
+    page.click(".app-modal .btn-danger")                           # discard and start new
+    wait_until(page, "document.querySelectorAll('#astButtons button').length > 0")
+    assert app["session"].snapshot_dict()["can_undo"] is False
+
+
+def test_loading_a_save_puts_its_setup_into_the_form(page, app):
+    app["session"].new_combat(**CUSTOM_SETUP)
+    saved = app["session"].export_json()
+    app["session"].new_combat()                                    # back to the defaults
+    open_live(page, app)
+    wait_until(page, "document.getElementById('cfgEm').value === '25'")
+    page.fill("#cfgAtk", "999")                                    # a pending edit that the import should replace
+    page.set_input_files("#loadFile", {"name": "save.json", "mimeType": "application/json", "buffer": saved.encode()})
+    wait_until(page, "document.getElementById('cfgEm').value === '40'")
+    assert page.input_value("#cfgAtk") == "220" and page.input_value("#cfgHorizon") == "4"
+    assert not page.is_visible("#cfgDirtyBadge")

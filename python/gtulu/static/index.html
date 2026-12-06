@@ -149,6 +149,7 @@
       <label>Think (ms) <input id="cfgMs" type="number" min="100" step="500" value="2500" /></label>
     </div>
     <button class="btn-primary" style="width:100%" onclick="startNewCombat()">Start New Combat</button>
+    <div id="cfgDirtyBadge" class="badge warn cfg-dirty" style="display:none">Unapplied changes: Start New Combat to use them</div>
 
     <div class="row" style="justify-content:space-between;margin-top:14px">
       <h3 style="margin:0">Draw Pile (<span id="drawCount">45</span>) | Disc (<span id="discCount">0</span>)</h3>
@@ -173,6 +174,7 @@
         <input type="file" id="loadFile" style="display:none" onchange="importSave(this.files[0])" />
       </div>
     </div>
+    <div id="cfgPill" class="cfg-pill"></div>
     <div class="stat-bar">
       <div class="stat-box"><div class="k"><span data-icon="stat_turn">⏳</span> Turn</div><div class="v" id="stTurn">1 / 6</div></div>
       <div class="stat-box"><div class="k"><span data-icon="stat_em">💠</span> Etched Memory</div><div class="v" id="stEm">25 / 50</div></div>

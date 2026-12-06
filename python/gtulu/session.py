@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 
 import gtulu as g
-from gtulu.config import KNOWLEDGE_DB_PATH, VALUE_MODEL_PATH, KnowledgeCache, make_objective
+from gtulu.config import DEFAULT_COMBAT, KNOWLEDGE_DB_PATH, VALUE_MODEL_PATH, KnowledgeCache, make_objective
 from gtulu.parser import parse_action_code, state_to_dict
 
 
@@ -93,6 +93,7 @@ class CombatSession:
         self.turn_dmg = 0.0
         self.turn_log: list[dict] = []
         self._undo_stack: list[dict] = []
+        self.new_combat()      # a fresh session runs the shared defaults, i.e. what the web form shows
 
     @property
     def last_analysis(self) -> dict | None:
@@ -206,17 +207,17 @@ class CombatSession:
 
     def new_combat(
         self,
-        initial_em: int = 20,
+        initial_em: int = DEFAULT_COMBAT["initial_em"],
         has_mirror: bool | None = None,
-        has_e2: bool = False,
-        base_tentacle_dmg: float = 0.0,
-        tentacle_dmg_bonus_pct: float = 0.0,
-        atk: float = 194.0,
-        def_stat: float = 108.0,
-        mode: str = "dmg",
-        horizon_turns: int = 6,
+        has_e2: bool = DEFAULT_COMBAT["has_e2"],
+        base_tentacle_dmg: float = DEFAULT_COMBAT["base_tentacle_dmg"],
+        tentacle_dmg_bonus_pct: float = DEFAULT_COMBAT["tentacle_dmg_bonus_pct"],
+        atk: float = DEFAULT_COMBAT["atk"],
+        def_stat: float = DEFAULT_COMBAT["def_stat"],
+        mode: str = DEFAULT_COMBAT["mode"],
+        horizon_turns: int = DEFAULT_COMBAT["horizon_turns"],
         custom_weights: dict | None = None,
-        time_limit_ms: int = 2500,
+        time_limit_ms: int = DEFAULT_COMBAT["time_limit_ms"],
     ) -> None:
         self.stop_background_search()
         with self.lock:

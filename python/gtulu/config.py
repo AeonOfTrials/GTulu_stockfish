@@ -22,6 +22,21 @@ KNOWLEDGE_DB_PATH = DATA_DIR / "knowledge_cache.db"
 PRESETS_PATH = DATA_DIR / "presets.json"
 
 
+# One place for the "fresh combat" defaults: CombatSession(), /api/new and the web form all start from these
+# (they match the 'Default Lv60 (E2, 25 EM)' loadout).
+DEFAULT_COMBAT: dict = {
+    "initial_em": 25,
+    "has_e2": True,
+    "base_tentacle_dmg": 0.0,
+    "tentacle_dmg_bonus_pct": 0.0,
+    "atk": 194.0,
+    "def_stat": 108.0,
+    "mode": "dmg",
+    "horizon_turns": 6,
+    "time_limit_ms": 2500,
+}
+
+
 @dataclass
 class PresetWeights:
     w_dmg: float = 1.0

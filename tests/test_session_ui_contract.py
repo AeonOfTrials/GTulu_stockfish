@@ -70,3 +70,44 @@ def test_versions_track_board_and_ranking_changes(tmp_path):
     before_import = sess.snapshot_dict()["state_version"]
     sess.import_json(exported)
     assert sess.snapshot_dict()["state_version"] > before_import
+
+
+def test_fresh_session_starts_from_the_shared_defaults(tmp_path):
+    from gtulu.config import DEFAULT_COMBAT
+
+    sess = CombatSession(db_path=tmp_path / "cache.db", model_path=tmp_path / "none.bin")
+    snap = sess.snapshot_dict()
+    assert snap["cfg"]["initial_etched_memory"] == DEFAULT_COMBAT["initial_em"] == 25
+    assert snap["cfg"]["has_e2"] is DEFAULT_COMBAT["has_e2"] is True
+    assert snap["horizon_turns"] == DEFAULT_COMBAT["horizon_turns"] and snap["mode"] == DEFAULT_COMBAT["mode"]
+    assert snap["time_limit_ms"] == DEFAULT_COMBAT["time_limit_ms"]
+
+    other = CombatSession(db_path=tmp_path / "cache2.db", model_path=tmp_path / "none.bin")
+    other.new_combat(initial_em=40, has_e2=False)
+    other.new_combat()                                     # no arguments == the same defaults as a fresh session
+    assert other.snapshot_dict()["cfg"] == snap["cfg"]
+    assert other.snapshot_dict()["state"]["etched_memory"] == 25
+
+
+def test_api_new_without_a_body_uses_the_shared_defaults(tmp_path):
+    import json
+    import threading
+    import urllib.request
+
+    from gtulu.config import PresetStore
+    from gtulu.web_ui import create_server
+
+    sess = CombatSession(db_path=tmp_path / "cache.db", model_path=tmp_path / "none.bin")
+    sess.new_combat(initial_em=40, has_e2=False)
+    srv = create_server("127.0.0.1", 0, session=sess, presets=PresetStore(tmp_path / "p.json"),
+                        bg_dir=tmp_path, icons_dir=tmp_path)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/new", data=b"{}",
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        assert json.loads(urllib.request.urlopen(req).read())["ok"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    cfg = sess.snapshot_dict()["cfg"]
+    assert cfg["initial_etched_memory"] == 25 and cfg["has_e2"] is True

@@ -47,7 +47,7 @@ function showModal({ title, message = '', confirmText = 'OK', cancelText = 'Canc
   return new Promise(resolve => {
     const opener = document.activeElement;
     const backdrop = document.createElement('div');
-    backdrop.className = 'modal-backdrop';
+    backdrop.className = 'modal-backdrop app-modal';
     backdrop.style.display = 'flex';
     const box = document.createElement('div');
     box.className = 'modal-box';

@@ -6,6 +6,7 @@ let boardVersion = -1;     // state_version of the board that is currently drawn
 let rankKey = '';          // what the ranking table currently shows
 let needAst = 0, needRune = 0, selAst = [], selRunes = [], alterChoices = [];
 let lastShownError = null;
+let forceFormSync = false;     // set after loading a save: replace even the fields the user edited
 const DISTINCT_RUNE_PHASES = ['awaiting_recast', 'awaiting_expand', 'awaiting_herald'];
 
 function cardCls(c) { return 'btn-' + c[0]; }
@@ -37,15 +38,18 @@ function renderPresets() {
 }
 
 function applyPresetObj(p) {
-  document.getElementById('cfgEm').value = p.initial_em;
-  document.getElementById('cfgMirror').checked = !!p.has_mirror;
-  document.getElementById('cfgE2').checked = !!p.has_e2;
-  document.getElementById('cfgTent').value = p.base_tentacle_dmg;
-  document.getElementById('cfgTentPct').value = Math.round((p.tentacle_dmg_bonus_pct || 0) * 100);
-  document.getElementById('cfgAtk').value = p.atk;
-  document.getElementById('cfgDef').value = p.def_stat;
-  document.getElementById('cfgMode').value = p.mode || 'dmg';
-  document.getElementById('cfgHorizon').value = String(p.horizon_turns || 6);
+  byId('cfgEm').value = p.initial_em;
+  byId('cfgMirror').checked = !!p.has_mirror;
+  byId('cfgE2').checked = !!p.has_e2;
+  byId('cfgTent').value = p.base_tentacle_dmg;
+  byId('cfgTentPct').value = Number(((p.tentacle_dmg_bonus_pct || 0) * 100).toFixed(6));
+  byId('cfgAtk').value = p.atk;
+  byId('cfgDef').value = p.def_stat;
+  writeCfgField('cfgMode', p.mode || 'dmg');
+  writeCfgField('cfgHorizon', String(p.horizon_turns || 6));
+  CFG_FIELDS.forEach(id => cfgDirty.add(id));        // a loadout is an edit until a new combat applies it
+  applyMirrorLock();
+  updateCfgBadge();
 }
 
 async function loadPresetAndPlay(idx) {
@@ -123,7 +127,12 @@ async function pollOnce() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && snap && snap.searching) pollOnce();
+  if (document.hidden) {                         // a timer that is already scheduled must not fire while hidden
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  } else if (snap && snap.searching) {
+    pollOnce();
+  }
 });
 
 async function refresh(autoTrigger = true) {
@@ -182,6 +191,9 @@ function renderDeckTracker(st) {
 // Board = everything that only changes when the game state changes.
 function renderBoard(s) {
   const st = s.state, maxT = s.horizon_turns || 6;
+  syncFormFromSession(s, forceFormSync);
+  forceFormSync = false;
+  renderCfgPill(s);
   document.getElementById('undoBtn').disabled = !s.can_undo;
   document.getElementById('stTurn').textContent = `${Math.min(maxT, st.turn)} / ${maxT}`;
   document.getElementById('stEm').textContent = `${st.etched_memory} / ${st.max_etched_memory}`;
@@ -379,20 +391,39 @@ function renderAnalysis() {
   `).join('');
 }
 
+function combatInProgress(s) {
+  return !!(s && (s.can_undo || s.turn_log.length > 0 || s.state.turn > 1));
+}
+
 async function startNewCombat() {
+  if (!snap) await pollOnce();                      // know what is running before deciding to replace it
+  if (combatInProgress(snap)) {
+    const maxT = snap.horizon_turns || 6;
+    const ok = await confirmModal({
+      title: 'Start a new combat?',
+      message: `This discards the current combat (turn ${Math.min(maxT, snap.state.turn)} of ${maxT}, ${snap.totals.total_hits} hits, ` +
+               `${Math.round(snap.totals.total_dmg).toLocaleString()} DMG so far). Use Save JSON first if you want to keep it.`,
+      confirmText: 'Discard and start new',
+      cancelText: 'Keep playing',
+      danger: true,
+    });
+    if (!ok) return;
+  }
   clearPending();
+  const f = Object.fromEntries(CFG_FIELDS.map(id => [id, readCfgField(id)]));
   await api('/api/new', {
-    initial_em: parseInt(document.getElementById('cfgEm').value || '0', 10),
-    has_mirror: document.getElementById('cfgMirror').checked,
-    has_e2: document.getElementById('cfgE2').checked,
-    base_tentacle_dmg: parseFloat(document.getElementById('cfgTent').value || '0'),
-    tentacle_dmg_bonus_pct: parseFloat(document.getElementById('cfgTentPct').value || '0') / 100.0,
-    atk: parseFloat(document.getElementById('cfgAtk').value || '194'),
-    def_stat: parseFloat(document.getElementById('cfgDef').value || '108'),
-    mode: document.getElementById('cfgMode').value,
-    horizon_turns: parseInt(document.getElementById('cfgHorizon').value || '6', 10),
-    time_limit_ms: parseInt(document.getElementById('cfgMs').value || '2500', 10),
+    initial_em: f.cfgEm,
+    has_mirror: f.cfgMirror || f.cfgEm > 50,
+    has_e2: f.cfgE2,
+    base_tentacle_dmg: f.cfgTent,
+    tentacle_dmg_bonus_pct: f.cfgTentPct / 100.0,
+    atk: f.cfgAtk,
+    def_stat: f.cfgDef,
+    mode: f.cfgMode,
+    horizon_turns: parseInt(f.cfgHorizon, 10),
+    time_limit_ms: parseInt(byId('cfgMs').value || '2500', 10),
   });
+  cfgDirty.clear();                                 // the running combat now matches the form
   await refresh(false);
 }
 
@@ -402,9 +433,16 @@ async function exportSave() {
   const blob = new Blob([await res.text()], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `gtulu_t${snap.state.turn}.json`; a.click();
 }
-async function importSave(file) { if (!file) return; await api('/api/import', { raw: await file.text() }); clearPending(); await refresh(false); }
+async function importSave(file) {
+  if (!file) return;
+  await api('/api/import', { raw: await file.text() });
+  byId('loadFile').value = '';                      // allow loading the same file again
+  clearPending();
+  forceFormSync = true;                             // the loaded save decides what the form shows
+  await refresh(false);
+  toast('Save loaded.', 'ok');
+}
 
-// One delegated handler per container instead of inline onclick="...${data}..." strings.
 function onMoveClick(ev) {
   const b = ev.target.closest('button[data-action]');
   if (b && !b.disabled) execMove(b.dataset.action);
@@ -412,5 +450,117 @@ function onMoveClick(ev) {
 document.addEventListener('DOMContentLoaded', () => {
   for (const id of ['handAstBox', 'handRuneBox', 'rankBody']) {
     document.getElementById(id).addEventListener('click', onMoveClick);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Combat setup form <-> running session (UI-1).
+// The form always starts from, and returns to, what the session is really running;
+// fields the user has edited are never overwritten by a poll.
+// ---------------------------------------------------------------------------
+const CFG_FIELDS = ['cfgEm', 'cfgMirror', 'cfgE2', 'cfgTent', 'cfgTentPct', 'cfgAtk', 'cfgDef', 'cfgHorizon', 'cfgMode'];
+const CFG_DEFAULTS = { cfgAtk: 194, cfgDef: 108 };
+const MODE_LABELS = { dmg: 'Max DMG', hits: 'Max hits', balanced: 'Balanced', turn_burst: 'Turn burst' };
+const cfgDirty = new Set();                         // ids of fields edited but not applied yet
+const byId = id => document.getElementById(id);
+
+function cfgFromSession(s) {
+  return {
+    cfgEm: s.cfg.initial_etched_memory,
+    cfgMirror: !!s.cfg.has_mirror,
+    cfgE2: !!s.cfg.has_e2,
+    cfgTent: s.cfg.init_base_tentacle_dmg,
+    cfgTentPct: Number(((s.cfg.tentacle_dmg_bonus_pct || 0) * 100).toFixed(6)),
+    cfgAtk: s.cfg.atk,
+    cfgDef: s.cfg.def_stat,
+    cfgHorizon: String(s.horizon_turns),
+    cfgMode: s.mode,
+  };
+}
+
+function readCfgField(id) {
+  const e = byId(id);
+  if (e.type === 'checkbox') return e.checked;
+  if (e.tagName === 'SELECT') return e.value;
+  const n = id === 'cfgEm' ? parseInt(e.value, 10) : parseFloat(e.value);
+  return Number.isNaN(n) ? (CFG_DEFAULTS[id] ?? 0) : n;
+}
+
+function writeCfgField(id, value) {
+  const e = byId(id);
+  if (e.type === 'checkbox') { e.checked = !!value; return; }
+  if (e.tagName === 'SELECT' && ![...e.options].some(o => o.value === String(value))) {
+    e.add(new Option(MODE_LABELS[value] || String(value), String(value)));   // e.g. a mode the form does not list
+  }
+  e.value = String(value);
+}
+
+function sameValue(a, b) {
+  return (typeof a === 'number' && typeof b === 'number') ? Math.abs(a - b) < 1e-6 : a === b;
+}
+
+// More than 50 initial EM only exists with the Mirror (cap 65), so the box is ticked and locked.
+function applyMirrorLock() {
+  const mirror = byId('cfgMirror');
+  const em = parseInt(byId('cfgEm').value || '0', 10);
+  if (em > 50) {
+    mirror.checked = true;
+    mirror.disabled = true;
+    mirror.title = 'More than 50 initial EM needs the Mirror (cap 65)';
+  } else {
+    mirror.disabled = false;
+    mirror.title = '';
+  }
+}
+
+function updateCfgBadge() {
+  const badge = byId('cfgDirtyBadge');
+  if (!badge) return;
+  const want = snap ? cfgFromSession(snap) : null;
+  const differs = !!want && CFG_FIELDS.some(id => !sameValue(readCfgField(id), want[id]));
+  badge.style.display = differs ? 'block' : 'none';
+}
+
+function syncFormFromSession(s, force = false) {
+  const want = cfgFromSession(s);
+  for (const id of CFG_FIELDS) {
+    if (force) cfgDirty.delete(id);
+    if (cfgDirty.has(id) && !sameValue(readCfgField(id), want[id])) continue;   // the user is editing this one
+    cfgDirty.delete(id);
+    writeCfgField(id, want[id]);
+  }
+  if (force) byId('cfgMs').value = s.time_limit_ms;
+  applyMirrorLock();
+  updateCfgBadge();
+}
+
+// Read-only summary of the combat in progress (the form may already show something else).
+function renderCfgPill(s) {
+  const c = s.cfg;
+  const bits = [`EM ${c.initial_etched_memory}`, c.has_e2 ? 'E2' : 'no E2', c.has_mirror ? 'Mirror (cap 65)' : 'cap 50',
+                `${s.horizon_turns}T`, MODE_LABELS[s.mode] || s.mode];
+  if (c.atk !== 194 || c.def_stat !== 108) bits.push(`ATK ${c.atk} / DEF ${c.def_stat}`);
+  if (c.init_base_tentacle_dmg || c.tentacle_dmg_bonus_pct) {
+    bits.push(`Tentacle ${c.init_base_tentacle_dmg} (+${Number((c.tentacle_dmg_bonus_pct * 100).toFixed(2))}%)`);
+  }
+  const pill = byId('cfgPill');
+  pill.textContent = bits.join(' · ');
+  pill.title = 'Setup of the combat in progress. Change it in Combat Setup and press Start New Combat.';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const onEdit = ev => {
+    const id = ev.target.id;
+    if (id === 'cfgEm' && ev.type === 'change') {
+      const v = Math.max(0, Math.min(65, parseInt(ev.target.value, 10) || 0));
+      if (String(v) !== ev.target.value) ev.target.value = String(v);
+    }
+    cfgDirty.add(id);
+    if (id === 'cfgEm') applyMirrorLock();
+    updateCfgBadge();
+  };
+  for (const id of CFG_FIELDS) {
+    byId(id).addEventListener('input', onEdit);
+    byId(id).addEventListener('change', onEdit);
   }
 });
