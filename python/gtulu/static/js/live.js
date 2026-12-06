@@ -1,6 +1,9 @@
 let snap = null;
 let presetsCache = [];
 let pollTimer = null;
+let pollSeq = 0;          // newest request wins: replies from older requests are dropped
+let boardVersion = -1;     // state_version of the board that is currently drawn
+let rankKey = '';          // what the ranking table currently shows
 let needAst = 0, needRune = 0, selAst = [], selRunes = [], alterChoices = [];
 let lastShownError = null;
 const DISTINCT_RUNE_PHASES = ['awaiting_recast', 'awaiting_expand', 'awaiting_herald'];
@@ -86,22 +89,48 @@ async function saveCurrentAsPreset() {
   toast(`Saved loadout "${clean}".`, 'ok');
 }
 
-async function refresh(autoTrigger = true) {
-  snap = await api('/api/state');
-  render();
-  const autoOn = document.getElementById('autoAnalyze').checked;
-  if (autoTrigger && autoOn && snap.phase === 'ready' && !snap.searching && snap.analysis === null) {
-    await startAnalyze(false);
+// Polling: one request at a time, only while a search runs and the tab is visible.
+// The board is redrawn only when the server's state_version changes, so buttons are never swapped out under the mouse.
+function applySnapshot(s) {
+  snap = s;
+  if (s.state_version !== boardVersion) {
+    boardVersion = s.state_version;
+    renderBoard(s);
+  }
+  renderEngine(s);
+}
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  if (snap && snap.searching && !document.hidden) pollTimer = setTimeout(pollOnce, 250);
+}
+
+async function pollOnce() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  const mine = ++pollSeq;
+  let s;
+  try {
+    s = await api('/api/state');
+  } catch (e) {
+    toast(e.message, 'error');
     return;
   }
-  if (snap.searching && !pollTimer) {
-    pollTimer = setInterval(async () => {
-      snap = await api('/api/state');
-      render();
-      if (!snap.searching) { clearInterval(pollTimer); pollTimer = null; }
-    }, 250);
-  } else if (!snap.searching && pollTimer) {
-    clearInterval(pollTimer); pollTimer = null;
+  if (mine !== pollSeq) return;                  // a newer request has already been issued
+  applySnapshot(s);
+  schedulePoll();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && snap && snap.searching) pollOnce();
+});
+
+async function refresh(autoTrigger = true) {
+  await pollOnce();
+  if (autoTrigger && snap && document.getElementById('autoAnalyze').checked
+      && snap.phase === 'ready' && !snap.searching && snap.analysis === null) {
+    await startAnalyze(false);
   }
 }
 
@@ -150,12 +179,10 @@ function renderDeckTracker(st) {
   document.getElementById('deckGrid').innerHTML = html;
 }
 
-function render() {
-  const st = snap.state, maxT = snap.horizon_turns || 6;
-  document.getElementById('modelBadge').textContent = snap.model_loaded ? 'ValueNet Active' : 'Analytical Mode';
-  document.getElementById('phaseBadge').textContent = snap.searching ? 'Thinking...' : snap.phase;
-  document.getElementById('phaseBadge').className = 'badge' + (snap.searching ? ' live' : '');
-  document.getElementById('undoBtn').disabled = !snap.can_undo;
+// Board = everything that only changes when the game state changes.
+function renderBoard(s) {
+  const st = s.state, maxT = s.horizon_turns || 6;
+  document.getElementById('undoBtn').disabled = !s.can_undo;
   document.getElementById('stTurn').textContent = `${Math.min(maxT, st.turn)} / ${maxT}`;
   document.getElementById('stEm').textContent = `${st.etched_memory} / ${st.max_etched_memory}`;
   document.getElementById('stE2').textContent = !st.has_e2 ? 'Off' : (st.e2_used_this_turn ? 'Spent' : (st.e2_armed ? 'ARMED (-2)' : `${st.asterisms_played_this_turn} / 2`));
@@ -198,16 +225,25 @@ function render() {
     document.getElementById('finalSummary').textContent =
       `${maxT}-Turn Total DMG: ${Math.round(snap.totals.total_dmg).toLocaleString()} | Total Hits: ${snap.totals.total_hits} | 15-Hit Forbidden Pursuits: ${snap.totals.forbidden_count}`;
   }
-  if (snap.last_error && snap.last_error !== lastShownError) {
-    lastShownError = snap.last_error;
-    toast('Search failed: ' + snap.last_error, 'error');
-  } else if (!snap.last_error) {
+}
+
+// Engine panel = cheap, runs on every poll; the ranking table is rebuilt only when its content changed.
+function renderEngine(s) {
+  document.getElementById('modelBadge').textContent = s.model_loaded ? 'ValueNet Active' : 'Analytical Mode';
+  const badge = document.getElementById('phaseBadge');
+  badge.textContent = s.searching ? 'Thinking...' : s.phase;
+  badge.className = 'badge' + (s.searching ? ' live' : '');
+  if (s.last_error && s.last_error !== lastShownError) {
+    lastShownError = s.last_error;
+    toast('Search failed: ' + s.last_error, 'error');
+  } else if (!s.last_error) {
     lastShownError = null;
   }
   renderAnalysis();
 }
 
 function setupInputPanel() {
+  if (!snap) return;
   const p = snap.phase;
   document.getElementById('alterContainer').style.display = 'none';
   document.getElementById('heraldRankBox').innerHTML = '';
@@ -298,17 +334,13 @@ async function execMove(actionStr) {
 }
 
 async function startAnalyze(bypassCache) {
-  if (snap.phase !== 'ready') return;
+  if (!snap || snap.phase !== 'ready') return;
   const ms = parseInt(document.getElementById('cfgMs').value || '2500', 10);
-  snap = await api('/api/analyze_start', { time_limit_ms: ms, bypass_cache: bypassCache });
-  render();
-  if (snap.searching && !pollTimer) {
-    pollTimer = setInterval(async () => {
-      snap = await api('/api/state');
-      render();
-      if (!snap.searching) { clearInterval(pollTimer); pollTimer = null; }
-    }, 250);
-  }
+  const mine = ++pollSeq;                        // supersedes any poll that is still in flight
+  const s = await api('/api/analyze_start', { time_limit_ms: ms, bypass_cache: bypassCache });
+  if (mine !== pollSeq) return;
+  applySnapshot(s);
+  schedulePoll();
 }
 
 async function cancelSearch() { await api('/api/cancel', {}); }
@@ -319,7 +351,7 @@ function renderAnalysis() {
   document.getElementById('analyzeBtn').disabled = (snap.phase !== 'ready');
 
   if (!a || !a.ranked) {
-    tbody.innerHTML = '';
+    if (rankKey !== 'none') { tbody.innerHTML = ''; rankKey = 'none'; }
     document.getElementById('analysisMeta').textContent = snap.searching ? 'Starting live search...' : (snap.phase === 'ready' ? 'Click Analyze when Ready.' : 'Complete pending input.');
     return;
   }
@@ -333,6 +365,10 @@ function renderAnalysis() {
     status = `${a.source === 'book_refined' ? 'Book + ' : ''}Pass ${a.completed_pass}${a.exact_turn_solved ? ' (EXACT)' : ''} | ${a.elapsed_ms}ms | ${(a.nodes_visited || 0).toLocaleString()} nodes`;
   }
   document.getElementById('analysisMeta').textContent = status;
+
+  const key = `${snap.analysis_version}|${snap.phase}`;
+  if (key === rankKey) return;                   // same ranking and same button states: leave the DOM alone
+  rankKey = key;
   tbody.innerHTML = a.ranked.slice(0, 10).map((r, i) => `
     <tr class="${i === 0 ? 'top-pick' : ''}">
       <td>${i + 1}</td><td><b>${actionIconHtml(r.action)} ${esc(r.action)}</b></td><td>${Math.round(r.total_dmg).toLocaleString()}</td>

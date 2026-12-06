@@ -5,6 +5,7 @@ Needs:  pip install playwright && playwright install chromium
 import json
 import os
 import threading
+import time
 import urllib.request
 
 import pytest
@@ -68,6 +69,16 @@ def post(app, path, body=None):
         return json.loads(r.read())
 
 
+def wait_until(page, js_expression, timeout=8.0):
+    """Poll a JS expression through page.evaluate (page.wait_for_function needs eval, which the page's CSP forbids)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if page.evaluate(js_expression):
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"timed out waiting for: {js_expression}")
+
+
 def open_live(page, app):
     page.goto(app["url"] + "/")
     page.evaluate("switchView('live')")
@@ -88,7 +99,7 @@ def test_preset_names_render_as_plain_text(page, app):
     assert page.locator(".hub-quick-loadout img").count() == 0
 
     page.evaluate("switchView('live')")
-    page.wait_for_function("document.querySelectorAll('#presetSelect option').length > 1")
+    wait_until(page, "document.querySelectorAll('#presetSelect option').length > 1")
     assert evil in page.locator("#presetSelect option").all_inner_texts()
 
     page.evaluate("switchView('assets'); switchAssetsPane('loadouts')")
@@ -155,4 +166,92 @@ def test_every_view_loads_without_errors(page, app):
     for view in ("live", "train", "ana", "db", "assets", "changelog", "hub"):
         page.evaluate(f"switchView('{view}')")
         page.wait_for_timeout(400)
+    assert page.errors == []
+
+
+# ---------------------------------------------------------------- UI-2
+class SlowSolver:
+    """Pretends to search until the time limit (or a cancel) so the UI stays in its 'Thinking...' state."""
+
+    def analyze(self, _state, _cfg, _obj, opts, token=None):
+        import time
+        from types import SimpleNamespace
+        end = time.time() + opts.time_limit_ms / 1000.0
+        while time.time() < end and not (token and token.is_cancelled()):
+            time.sleep(0.02)
+        return SimpleNamespace(ranked_actions=[], completed_pass=1, exact_turn_solved=False,
+                               cancelled=bool(token and token.is_cancelled()), nodes_visited=0, tt_hits=0, elapsed_ms=0.0)
+
+
+def start_slow_search(page, app, think_ms=6000):
+    ready_hand(app)
+    app["session"].solver = SlowSolver()
+    open_live(page, app)
+    page.fill("#cfgMs", str(think_ms))
+    page.click("#analyzeBtn")
+    wait_until(page, "document.getElementById('phaseBadge').textContent.includes('Thinking')")
+
+
+def set_hidden(page, hidden):
+    page.evaluate("""(h) => {
+        Object.defineProperty(document, 'hidden', {configurable: true, get: () => h});
+        Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => (h ? 'hidden' : 'visible')});
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""", hidden)
+
+
+def test_hand_click_registers_while_a_search_is_running(page, app):
+    start_slow_search(page, app)
+    a1 = page.locator('#handAstBox button[data-action="PLAY A1"]')
+    box = a1.bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.wait_for_timeout(700)                      # spans several 250 ms polls
+    page.mouse.up()
+    wait_until(page, "document.querySelectorAll('#orbitBox .slot.filled-A').length === 1")
+    assert any(e["event"] == "PLAY A1" for e in app["session"].snapshot_dict()["turn_log"])
+
+
+def test_board_nodes_survive_polls_while_searching(page, app):
+    start_slow_search(page, app)
+    page.evaluate("document.querySelector('#handAstBox button').dataset.tag = 'mine'")
+    page.evaluate("document.querySelector('#orbitBox .slot').dataset.tag = 'mine'")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("document.querySelector('#handAstBox button').dataset.tag") == "mine"
+    assert page.evaluate("document.querySelector('#orbitBox .slot').dataset.tag") == "mine"
+
+
+def test_state_polling_pauses_while_the_tab_is_hidden(page, app):
+    start_slow_search(page, app)
+    seen = []
+    page.on("request", lambda r: seen.append(r.url) if r.url.endswith("/api/state") else None)
+    set_hidden(page, True)
+    page.wait_for_timeout(500)
+    seen.clear()
+    page.wait_for_timeout(1200)
+    assert seen == []
+    set_hidden(page, False)
+    page.wait_for_timeout(700)
+    assert len(seen) >= 1
+
+
+def test_training_status_polling_pauses_while_the_tab_is_hidden(page, app):
+    fake = {"running": True, "exit_code": None, "config": {}, "meta": {"phase": "simulating", "round": 1},
+            "metrics": {"cpu_pct": None, "cpu_cores": 1, "sys_ram_pct": None, "proc_ram_mb": None,
+                        "error_count": 0, "recent_errors": [], "elapsed_sec": 5},
+            "logs": ["[Hub] fake run"]}
+    calls = []
+    page.route("**/api/train/status", lambda route: (calls.append(1), route.fulfill(json=fake)))
+    page.goto(app["url"] + "/")
+    page.evaluate("switchView('train')")
+    page.wait_for_timeout(1600)
+    assert len(calls) >= 2                          # polling while visible
+    set_hidden(page, True)
+    page.wait_for_timeout(500)
+    calls.clear()
+    page.wait_for_timeout(2500)
+    assert calls == []
+    set_hidden(page, False)
+    page.wait_for_timeout(700)
+    assert len(calls) >= 1
     assert page.errors == []

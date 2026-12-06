@@ -1,4 +1,17 @@
-let trainPollTimer = null;
+let trainPollHandle = null;
+let trainWasRunning = false;
+let trainPollSeq = 0;
+
+// One request at a time; paused while the tab is hidden; slower when another view is open.
+function scheduleTrainPoll(ms) {
+  clearTimeout(trainPollHandle);
+  trainPollHandle = null;
+  if (!document.hidden) trainPollHandle = setTimeout(pollTrainingStatus, ms);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && trainWasRunning) pollTrainingStatus();
+});
 let trLastLogsOpen = false;
 
 function initDeadlineInput() {
@@ -73,8 +86,19 @@ async function sendTrainCmd(cmd) {
 }
 
 async function pollTrainingStatus() {
+  clearTimeout(trainPollHandle);
+  trainPollHandle = null;
+  const mine = ++trainPollSeq;
   const t0 = performance.now();
-  const st = await api('/api/train/status');
+  let st;
+  try {
+    st = await api('/api/train/status');
+  } catch (e) {
+    toast(e.message, 'error');
+    if (trainWasRunning) scheduleTrainPoll(3000);
+    return;
+  }
+  if (mine !== trainPollSeq) return;
   const latencyMs = Math.round(performance.now() - t0);
   const running = st.running;
 
@@ -88,14 +112,13 @@ async function pollTrainingStatus() {
       document.getElementById('trShowLastLogBtn').style.display = 'inline-block';
       renderColoredLogs(document.getElementById('trLastConsole'), logs);
     }
-    if (trainPollTimer) {
-      clearInterval(trainPollTimer);
-      trainPollTimer = null;
-      api('/api/reload_model', {}).catch(() => {
-      });
+    if (trainWasRunning) {                       // a run just finished: pick up the new weights
+      trainWasRunning = false;
+      api('/api/reload_model', {}).catch(() => {});
     }
     return;
   }
+  trainWasRunning = true;
 
   const m = st.meta || {};
   const cfg = st.config || {};
@@ -150,9 +173,7 @@ async function pollTrainingStatus() {
     errBox.textContent = 'No runtime errors detected.';
   }
 
-  if (!trainPollTimer) {
-    trainPollTimer = setInterval(pollTrainingStatus, 1000);
-  }
+  scheduleTrainPoll(currentView === 'train' ? 1000 : 5000);
 }
 
 async function runReplay() {

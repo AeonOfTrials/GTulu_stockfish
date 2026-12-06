@@ -69,7 +69,9 @@ class CombatSession:
         self.searching = False
         self._search_gen = 0
         self._search_thread: threading.Thread | None = None
-        self.last_analysis: dict | None = None
+        self._last_analysis: dict | None = None
+        self.analysis_version = 0       # bumps whenever the ranking shown in the UI changes
+        self.state_version = 0          # bumps whenever the board (hand, orbit, log, config) changes
         self.last_error: str | None = None      # last background-search failure, shown by the UI
 
         self.cfg = g.Config()
@@ -91,6 +93,15 @@ class CombatSession:
         self.turn_dmg = 0.0
         self.turn_log: list[dict] = []
         self._undo_stack: list[dict] = []
+
+    @property
+    def last_analysis(self) -> dict | None:
+        return self._last_analysis
+
+    @last_analysis.setter
+    def last_analysis(self, value: dict | None) -> None:
+        self._last_analysis = value
+        self.analysis_version += 1
 
     def stop_background_search(self) -> None:
         with self.lock:
@@ -140,6 +151,7 @@ class CombatSession:
         return {"benchmarks": res}
 
     def _push_undo(self) -> None:
+        self.state_version += 1
         self._undo_stack.append({
             "state": self.state.copy(),
             "phase": self.phase,
@@ -155,6 +167,7 @@ class CombatSession:
         })
 
     def _restore(self, snap: dict) -> None:
+        self.state_version += 1
         self.state = snap["state"]
         self.phase = snap["phase"]
         self.pending_meta = snap["pending_meta"]
@@ -174,11 +187,13 @@ class CombatSession:
         Pushes an undo snapshot; if the body raises, the session is restored from that snapshot and the
         snapshot is dropped, so a rejected input leaves no trace (state, log and undo stack are unchanged).
         """
+        versions = (self.state_version, self.analysis_version)
         self._push_undo()
         try:
             yield
         except BaseException:
             self._restore(self._undo_stack.pop())
+            self.state_version, self.analysis_version = versions     # nothing changed, so nothing to redraw
             raise
 
     def undo(self) -> bool:
@@ -229,6 +244,7 @@ class CombatSession:
             self.forbidden_count = 0
             self.turn_dmg = 0.0
             self.turn_log = []
+            self.state_version += 1
             self.last_analysis = None
             self.last_error = None
             self._undo_stack.clear()
@@ -670,6 +686,7 @@ class CombatSession:
             self.forbidden_count = totals["forbidden_count"]
             self.turn_dmg = totals["turn_dmg"]
             self.turn_log = totals["turn_log"]
+            self.state_version += 1
             self.last_analysis = None
             self._undo_stack.clear()
 
@@ -683,6 +700,8 @@ class CombatSession:
                 "time_limit_ms": self.time_limit_ms,
                 "model_loaded": self.model_loaded,
                 "searching": self.searching,
+                "state_version": self.state_version,
+                "analysis_version": self.analysis_version,
                 "last_error": self.last_error,
                 "can_undo": len(self._undo_stack) > 0,
                 "cfg": {
