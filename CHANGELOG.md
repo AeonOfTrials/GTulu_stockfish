@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.4 — Transactional input, atomic saves, localhost hardening & a setup form bound to the live session (2026-12-06)
+
+- **Fixed:** Transactional input: a rejected manual draw, Alter outcome or save file leaves the game, log and undo stack untouched
+  - `Alter` outcomes that keep a card in its Set are refused; imports are checked (45 cards, EM cap, Orbit) before anything changes
+- **Fixed:** Atomic saves: ValueNet (with a `.bak` of the previous model), replay buffers, loadouts and trainer files are written to a temp file and renamed; Windows sharing violations are retried
+- **Fixed:** Localhost hardening: `Host`/`Origin`/`Content-Type` checks (v0.2.3's upload endpoints could be forged from any web page), 48 MB body cap, CSP and security headers; GET errors come back as JSON; `/api/version` no longer answers twice
+- **Improved:** The setup form is bound to the running combat: shared defaults (EM 25, E2 on), a read-only setup pill, an *Unapplied changes* badge, Mirror ticked above 50 EM, and a confirmation before a combat in progress is discarded
+- **Improved:** The board is redrawn only when the game state changes, so clicks no longer get lost while a search runs; pollers run one request at a time and pause in hidden tabs
+- **Improved:** Toasts and dialogs replace `alert()`/`prompt()`; every dynamic string is escaped; card and rune pickers show copies left and enforce distinct runes; solver failures are reported instead of silent
+- **Fixed:** Solver calls are serialized, the roadmap tether line ends at its card, README/doc links resolve, `LICENSE` holds the verbatim Apache-2.0 text with a `NOTICE`
+- **Added:** 49 tests (76 total), including opt-in browser tests (`GTULU_UI_TESTS=1`)
+
 ## v0.2.3 — 3D Changelog Roadmap, Assets Studio, DB Console & Mission-Control Trainer (2026-12-04)
 
 - **Added:** Interactive **3D/2D Changelog Roadmap** (`changelog.js`) with *C²-smooth* S-curves, color-fulcrum blending,
