@@ -329,3 +329,21 @@ def test_loading_a_save_puts_its_setup_into_the_form(page, app):
     wait_until(page, "document.getElementById('cfgEm').value === '40'")
     assert page.input_value("#cfgAtk") == "220" and page.input_value("#cfgHorizon") == "4"
     assert not page.is_visible("#cfgDirtyBadge")
+
+
+# ---------------------------------------------------------------- UI-4 (found while reviewing v0.2.3)
+def test_roadmap_tether_goes_to_the_card_not_to_the_canvas_edge(page, app):
+    page.goto(app["url"] + "/")
+    page.evaluate("switchView('changelog')")
+    page.wait_for_timeout(800)
+    page.evaluate("while (rmNodes[rmSelectedIdx].dir < 0) stepRoadmap(-1)")    # a node whose card hangs below it
+    page.wait_for_timeout(900)
+    top_alpha = page.evaluate("""() => {
+        const ctx = document.getElementById('rmCanvas').getContext('2d');
+        const p = rmLastProj[rmSelectedIdx], d = window.devicePixelRatio || 1;
+        const strip = ctx.getImageData(Math.max(0, Math.round(p.sx * d) - 2), 1, 5, 4).data;   // just under the top edge, above the node
+        let m = 0;
+        for (let i = 3; i < strip.length; i += 4) m = Math.max(m, strip[i]);
+        return m;
+    }""")
+    assert top_alpha == 0

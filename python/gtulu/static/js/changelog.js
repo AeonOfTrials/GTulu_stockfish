@@ -593,9 +593,10 @@ function drawRoadmapFrame() {
 
         ctx.strokeStyle = rgbStr(n.color, 0.62);
         ctx.lineWidth = 1.6;
+        const pocketY = p.sy + (n.dir > 0 ? 26 : -26) * cardScale;   // where the card hangs (same offset as syncCardOverlays)
         ctx.beginPath();
         ctx.moveTo(p.sx, p.sy);
-        ctx.lineTo(p.sx, cardScale);
+        ctx.lineTo(p.sx, pocketY);
         ctx.stroke();
 
         if (n.tier === 'minor' || n.tier === 'major') {
