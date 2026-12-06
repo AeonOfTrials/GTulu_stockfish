@@ -252,7 +252,7 @@ function inlineMd(text) {
       return `<a href="${cleanHref}" target="_blank" rel="noopener">${label}</a>`;
     }
     if (cleanHref === 'docs/' || cleanHref === 'docs') {
-      return `<a href="#doc" onclick="openDocViewer('docs/01_architecture.md'); return false;">${label}</a>`;
+      return `<a href="#doc" onclick="openDocViewer('docs/01_Architecture.md'); return false;">${label}</a>`;
     }
     return `<a href="#doc" onclick="openDocViewer('${cleanHref.replace(/'/g, '')}'); return false;">${label}</a>`;
   });

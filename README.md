@@ -75,11 +75,23 @@ python -m gtulu.simulator --games 40 --em 25 --e2
 # Fixed-seed replay solver
 python -m gtulu.replay_solver --seed 42 --em 25 --e2
 ```
+
+### Linux / macOS
+Verified on Ubuntu 24.04 (GCC 13, Python 3.12, one-core machine: the build takes about a minute). macOS should work the same with the Xcode command-line tools (not tested).
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install scikit-build-core pybind11 pytest numpy cmake ninja
+pip install -e . --no-build-isolation
+pytest -v
+python -m gtulu        # http://127.0.0.1:8765
+```
+The process-priority setting is ignored there and the CPU/RAM monitor in the Training view is Windows-only; everything else behaves the same.
+
 ---
 
 ## Documentation
 See [`docs/`](docs/) for detailed technical explanations of the engine, search math, and offline training pipeline:
-- [`docs/01_architecture.md`](docs/01_architecture.md)
+- [`docs/01_Architecture.md`](docs/01_Architecture.md)
 - [`docs/02_math_and_search.md`](docs/02_math_and_search.md)
 - [`docs/03_offline_training.md`](docs/03_offline_training.md)
 - [`docs/04_project_structure_and_api.md`](docs/04_project_structure_and_api.md)
