@@ -111,3 +111,43 @@ def test_api_new_without_a_body_uses_the_shared_defaults(tmp_path):
         srv.server_close()
     cfg = sess.snapshot_dict()["cfg"]
     assert cfg["initial_etched_memory"] == 25 and cfg["has_e2"] is True
+
+
+def test_solver_is_never_used_by_two_threads_at_once(tmp_path):
+    """ENG-2: ExpectimaxSolver (and its transposition table) is not thread-safe; stop_background_search()
+    only waits 1 s for a search to wind down, so a search that ignores the cancel flag used to overlap the next call."""
+    import threading
+    from types import SimpleNamespace
+
+    sess = _ready_session(tmp_path)
+
+    class Probe:
+        def __init__(self):
+            self.active = 0
+            self.max_active = 0
+            self.mu = threading.Lock()
+
+        def _run(self):
+            with self.mu:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(1.3)                                # ignores cancel: outlives the 1 s join
+            with self.mu:
+                self.active -= 1
+
+        def analyze(self, *_a, **_k):
+            self._run()
+            return SimpleNamespace(ranked_actions=[], completed_pass=1, exact_turn_solved=True, cancelled=False,
+                                   nodes_visited=0, tt_hits=0, elapsed_ms=0.0)
+
+        def rank_herald_choices(self, *_a, **_k):
+            self._run()
+            return []
+
+    probe = Probe()
+    sess.solver = probe
+    sess.start_background_analysis(time_limit_ms=200)
+    time.sleep(0.2)
+    sess.analyze_current(time_limit_ms=200)                # must wait for the first search instead of overlapping it
+    _wait_idle(sess, timeout=8.0)
+    assert probe.max_active == 1

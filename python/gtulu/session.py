@@ -57,6 +57,7 @@ def check_state_invariants(s: g.GameState, cfg: g.Config, phase: str) -> None:
 class CombatSession:
     def __init__(self, db_path: Path = KNOWLEDGE_DB_PATH, model_path: Path = VALUE_MODEL_PATH):
         self.lock = threading.Lock()
+        self._solver_lock = threading.Lock()   # ExpectimaxSolver is not thread-safe: one search at a time
         self.model_path = Path(model_path)
         self.cache = KnowledgeCache(db_path)
         self.vn = g.ValueNetEvaluator()
@@ -104,6 +105,11 @@ class CombatSession:
         self._last_analysis = value
         self.analysis_version += 1
 
+    def _solve(self, method: str, *args):
+        """Call a solver method with exclusive use of the solver and its transposition table."""
+        with self._solver_lock:
+            return getattr(self.solver, method)(*args)
+
     def stop_background_search(self) -> None:
         with self.lock:
             self._search_gen += 1
@@ -121,10 +127,12 @@ class CombatSession:
             ok = self.model_path.exists() and fresh.load_binary(str(self.model_path))
             if ok:
                 self.vn = fresh
-                self.solver.set_value_net(self.vn)
+                with self._solver_lock:
+                    self.solver.set_value_net(self.vn)
                 self.model_loaded = True
             else:
-                self.solver.set_value_net(None)
+                with self._solver_lock:
+                    self.solver.set_value_net(None)
                 self.model_loaded = False
             self.last_analysis = None
             return self.model_loaded
@@ -351,7 +359,7 @@ class CombatSession:
             opts.process_priority = self.process_priority
 
         self.cancel_token.reset()
-        ranked = self.solver.rank_herald_choices(s_copy, runes, cfg_copy, obj, opts, self.cancel_token)
+        ranked = self._solve("rank_herald_choices", s_copy, runes, cfg_copy, obj, opts, self.cancel_token)
         out = [
             {
                 "rune": g.rune_to_str(g.Rune(ae.action.param)),
@@ -469,7 +477,7 @@ class CombatSession:
                     fast_opts.max_pass = 1
                     fast_opts.recast_root_samples = 16
                     fast_opts.process_priority = self.process_priority
-                    r_fast = self.solver.analyze(s_copy, cfg_copy, obj, fast_opts, self.cancel_token)
+                    r_fast = self._solve("analyze", s_copy, cfg_copy, obj, fast_opts, self.cancel_token)
                     with self.lock:
                         if gen != self._search_gen:
                             return
@@ -494,7 +502,7 @@ class CombatSession:
                 deep_opts.recast_root_samples = 128 if t_ms >= 5000 else (64 if t_ms >= 1500 else 32)
                 deep_opts.process_priority = self.process_priority
 
-                r_deep = self.solver.analyze(s_copy, cfg_copy, obj, deep_opts, self.cancel_token)
+                r_deep = self._solve("analyze", s_copy, cfg_copy, obj, deep_opts, self.cancel_token)
                 with self.lock:
                     if gen != self._search_gen:
                         return
@@ -555,7 +563,7 @@ class CombatSession:
             opts.process_priority = self.process_priority
 
             self.cancel_token.reset()
-            res = self.solver.analyze(s_copy, cfg_copy, obj, opts, self.cancel_token)
+            res = self._solve("analyze", s_copy, cfg_copy, obj, opts, self.cancel_token)
             payload = {
                 "source": "live_search",
                 "completed_pass": res.completed_pass,
