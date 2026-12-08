@@ -132,3 +132,62 @@ def test_security_headers(app):
     csp = h.get("Content-Security-Policy", "")
     assert "frame-ancestors 'none'" in csp and "connect-src 'self'" in csp and "object-src 'none'" in csp
     assert h.get("X-Frame-Options") == "DENY"
+
+
+def test_rejected_post_body_is_read_before_the_connection_closes(tmp_path):
+    """Answering early and closing with unread request data makes Windows reset the connection: the client then
+    sees WinError 10053/10054 instead of the 4xx. So even a rejected POST must have its (small) body consumed first."""
+    from http.server import ThreadingHTTPServer
+
+    from gtulu.training_manager import TrainingProcessManager
+    from gtulu.web_ui import make_handler
+
+    sess = CombatSession(db_path=tmp_path / "cache.db", model_path=tmp_path / "none.bin")
+    base = make_handler(sess, TrainingProcessManager(tmp_path), PresetStore(tmp_path / "p.json"), tmp_path, tmp_path)
+    consumed = []
+
+    class Metered(base):
+        def setup(self):
+            super().setup()
+            real, counter = self.rfile, {"n": 0}
+
+            class Meter:                      # counts what the handler takes from the socket
+                def read(self_, *a):
+                    data = real.read(*a)
+                    counter["n"] += len(data)
+                    return data
+
+                def readline(self_, *a):
+                    data = real.readline(*a)
+                    counter["n"] += len(data)
+                    return data
+
+                def __getattr__(self_, name):
+                    return getattr(real, name)
+
+            self._counter = counter
+            self.rfile = Meter()
+
+        def finish(self):
+            consumed.append(self._counter["n"])
+            super().finish()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Metered)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    try:
+        for ctype, origin in (("text/plain", None), ("application/json", "http://evil.example")):
+            body = json.dumps({"name": "x", "pad": "a" * 50_000}).encode()
+            lines = [f"POST /api/presets/save HTTP/1.0", f"Host: 127.0.0.1:{port}", f"Content-Type: {ctype}",
+                     f"Content-Length: {len(body)}"] + ([f"Origin: {origin}"] if origin else [])
+            head = ("\r\n".join(lines) + "\r\n\r\n").encode()
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(head + body)
+                raw = b""
+                while chunk := s.recv(65536):
+                    raw += chunk
+            assert raw.startswith((b"HTTP/1.0 415", b"HTTP/1.0 403")), raw[:60]
+            assert consumed[-1] == len(head) + len(body), f"{ctype}/{origin}: body left unread"
+    finally:
+        srv.shutdown()
+        srv.server_close()

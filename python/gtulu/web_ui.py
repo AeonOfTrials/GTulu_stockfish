@@ -24,6 +24,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 ICON_EXTS = (".svg", ".png", ".webp", ".ico")
 
 MAX_BODY_BYTES = 48 * 1024 * 1024  # a 25 MB wallpaper upload is ~34 MB as base64 JSON
+MAX_DRAIN_BYTES = 1024 * 1024      # a rejected POST's body is read (and dropped) up to this size, see _drain_body
 
 # The UI still uses inline event handlers, hence 'unsafe-inline' for scripts (tighten with ARCH-1).
 CONTENT_SECURITY_POLICY = (
@@ -149,6 +150,23 @@ def make_handler(
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return json.loads(raw.decode("utf-8"))
 
+        def _drain_body(self) -> None:
+            """Read and drop a small request body before an early error reply.
+
+            Closing a socket that still holds unread request data makes Windows send a TCP reset, and the client
+            then loses the error response (WinError 10053 / 10054 instead of the 403 / 415)."""
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                return
+            if not 0 < length <= MAX_DRAIN_BYTES:
+                return
+            try:
+                self.connection.settimeout(2.0)  # a client that promises a body and never sends it must not hold the thread
+                self.rfile.read(length)
+            except OSError:
+                pass
+
         def _guard(self, *, post: bool) -> bool:
             """SEC-1: only this app's own pages may talk to the local API. Sends the error response itself."""
             bind_host, port = self.server.server_address[:2]
@@ -166,6 +184,8 @@ def make_handler(
                 elif ctype != "application/json":
                     problem = (HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "POST bodies must be application/json")
             if problem is not None:
+                if post:
+                    self._drain_body()
                 self._send_json(problem[0], {"error": problem[1]})
                 return False
             return True
