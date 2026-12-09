@@ -20,6 +20,9 @@ from gtulu.fsutil import atomic_write, atomic_write_text
 if os.name == "nt":
     import msvcrt
 
+BENCHMARK_SEED = 2026
+BENCHMARK_GAMES = 20
+
 
 def parse_deadline(spec: str) -> datetime:
     s = spec.strip()
@@ -199,7 +202,8 @@ def run_benchmark_snapshot(
     threads: int = 2,
     priority: str = "below_normal",
     include_baselines: bool = False,
-    seed: int = 2026,
+        seed: int = BENCHMARK_SEED,
+        only_missing_baselines: bool = False,
 ) -> list[dict]:
     cfg = g.Config()
     cfg.initial_etched_memory = 25
@@ -214,7 +218,9 @@ def run_benchmark_snapshot(
 
     targets = []
     if include_baselines:
-        targets.extend([("greedy", None), ("analytical", None)])
+        for lbl in ("greedy", "analytical"):
+            if not only_missing_baselines or not cache.has_benchmark_baseline(lbl, num_games, seed):
+                targets.append((lbl, None))
     if vn is not None:
         targets.append(("value_net", vn))
 
@@ -258,6 +264,7 @@ def run_benchmark_snapshot(
             mean_antares=ma,
             mean_scutum=ms,
             mean_mixed=mm,
+            eval_seed=seed,
         )
         summaries.append({"label": label, "mean_6t_dmg": mean_d, "mean_hits": mean_h, "forb": mean_f})
     return summaries
@@ -657,11 +664,12 @@ def run_overnight_campaign(
                     cache=cache,
                     vn=vn,
                     round_num=round_num,
-                    num_games=20,
+                    num_games=BENCHMARK_GAMES,
                     threads=resolved_threads,
                     priority=resolved_priority,
-                    include_baselines=(round_num == 1),
-                    seed=2026 + round_num,
+                    include_baselines=True,
+                    only_missing_baselines=True,
+                    seed=BENCHMARK_SEED,
                 )
                 for b in bench:
                     print(

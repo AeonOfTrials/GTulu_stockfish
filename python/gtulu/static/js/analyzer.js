@@ -82,6 +82,21 @@ function emptySvg(msg) {
   return `<svg viewBox="0 0 600 220" width="100%" height="100%"><text x="300" y="110" text-anchor="middle" fill="#8b949e" font-size="13">${esc(msg)}</text></svg>`;
 }
 
+function selectComparableBenchmarks(benchmarks) {
+  const vnList = benchmarks.filter(b => b.label === 'value_net');
+  const ref = vnList.length ? vnList[vnList.length - 1] : null;
+  const byKey = new Map();
+  for (const lbl of ['greedy', 'analytical', 'value_net']) {
+    let list = benchmarks.filter(b => b.label === lbl);
+    if (ref && lbl !== 'value_net') {
+      const exact = list.filter(b => b.num_games === ref.num_games && b.eval_seed === ref.eval_seed);
+      if (exact.length) list = exact;
+    }
+    list.forEach(b => byKey.set(`${b.label}|${b.round}`, b));
+  }
+  return [...byKey.values()];
+}
+
 function renderRichLineChart(containerId, series, yFmt, opts = {}) {
   const el = document.getElementById(containerId);
   const visible = series.filter(s => !hiddenSeries.has(s.key) && s.pts.length > 0);
@@ -132,12 +147,19 @@ function renderRichLineChart(containerId, series, yFmt, opts = {}) {
 
   visible.forEach((s, idx) => {
     const sorted = [...s.pts].sort((a, b) => a.x - b.x);
-    const lineD = sorted.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');
-    if (opts.area && sorted.length >= 2) {
-      const areaD = lineD + ` L${sx(sorted[sorted.length - 1].x).toFixed(1)},${(H - padB).toFixed(1)} L${sx(sorted[0].x).toFixed(1)},${(H - padB).toFixed(1)} Z`;
-      svg += `<path d="${areaD}" fill="url(#grad_${containerId}_${idx})"/>`;
+    if (s.baseline && sorted.length === 1) {
+      const p0 = sorted[0];
+      const yy = sy(p0.y).toFixed(1);
+      svg += `<line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="${s.color}" stroke-width="1.8" stroke-dasharray="6,4" opacity="0.85"/>`;
+      svg += `<text x="${W - padR - 4}" y="${Math.max(padT + 10, Number(yy) - 5)}" text-anchor="end" fill="${s.color}" font-size="10" font-weight="700">${esc(s.label)}: ${yFmt(p0.y)}</text>`;
+    } else {
+      const lineD = sorted.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');
+      if (opts.area && sorted.length >= 2) {
+        const areaD = lineD + ` L${sx(sorted[sorted.length - 1].x).toFixed(1)},${(H - padB).toFixed(1)} L${sx(sorted[0].x).toFixed(1)},${(H - padB).toFixed(1)} Z`;
+        svg += `<path d="${areaD}" fill="url(#grad_${containerId}_${idx})"/>`;
+      }
+      svg += `<path d="${lineD}" fill="none" stroke="${s.color}" stroke-width="2.4"/>`;
     }
-    svg += `<path d="${lineD}" fill="none" stroke="${s.color}" stroke-width="2.4"/>`;
     sorted.forEach((p, pi) => {
       const cx = sx(p.x).toFixed(1), cy = sy(p.y).toFixed(1);
       svg += `<circle cx="${cx}" cy="${cy}" r="7" fill="transparent" class="hover-pt" data-sidx="${idx}" data-pidx="${pi}"/>`;
@@ -163,7 +185,7 @@ function renderHeroLearningChart(data) {
       : v => `${Math.round(v / 1000)}k`;
 
   const byLbl = {greedy: [], analytical: [], value_net: []};
-  data.benchmarks.forEach(b => {
+  selectComparableBenchmarks(data.benchmarks).forEach(b => {
     if (!byLbl[b.label]) return;
     byLbl[b.label].push({
       x: b.round,
@@ -174,15 +196,15 @@ function renderHeroLearningChart(data) {
         ['P90 Ceiling', Math.round(b.p90_6t_dmg).toLocaleString(), '#fde68a'],
         ['Mean Hits (Total)', `${b.mean_hits.toFixed(1)} (${(b.mean_hits / 6).toFixed(2)}/T)`, '#7ee787'],
         ['15-Hits / Game', b.forbidden_per_game.toFixed(2), '#eab308'],
-        ['Games Tested', b.num_games, '#98a2b3'],
+        ['Games / Seed', `${b.num_games} (seed ${b.eval_seed || '?'})`, '#98a2b3'],
       ],
     });
   });
 
   renderRichLineChart('chartLearning', [
-    {key: 'greedy', label: 'Greedy', color: '#98a2b3', pts: byLbl.greedy},
-    {key: 'analytical', label: 'Analytical', color: '#4c9aff', pts: byLbl.analytical},
-    {key: 'value_net', label: 'ValueNet', color: '#3fb950', pts: byLbl.value_net},
+    {key: 'greedy', label: 'Greedy', color: '#98a2b3', pts: byLbl.greedy, baseline: true},
+    {key: 'analytical', label: 'Analytical', color: '#4c9aff', pts: byLbl.analytical, baseline: true},
+    {key: 'value_net', label: 'ValueNet', color: '#3fb950', pts: byLbl.value_net, baseline: false},
   ], fmt, {width: 1120, height: 270, area: true, zeroBase: true});
 }
 
@@ -218,7 +240,13 @@ function renderBellmanChart(data) {
 
 function renderStrategyChart(benchmarks) {
   const el = document.getElementById('chartStrategy');
-  const shown = benchmarks.filter(b => !hiddenSeries.has(b.label));
+  const dedup = selectComparableBenchmarks(benchmarks).filter(b => !hiddenSeries.has(b.label));
+  const gr = dedup.filter(b => b.label === 'greedy').slice(-1);
+  const an = dedup.filter(b => b.label === 'analytical').slice(-1);
+  const vnAll = dedup.filter(b => b.label === 'value_net');
+  const vn = vnAll.length > 6 ? [vnAll[0], ...vnAll.slice(-5)] : vnAll;
+  const shown = [...gr, ...an, ...vn];
+
   if (!shown.length) {
     el.innerHTML = emptySvg('No benchmark runs visible.');
     return;
@@ -371,17 +399,46 @@ function renderActionHeatmap(actionMix) {
 function renderInsights(data) {
   const pills = [];
   const vnList = data.benchmarks.filter(b => b.label === 'value_net');
+  const anList = data.benchmarks.filter(b => b.label === 'analytical');
   const grList = data.benchmarks.filter(b => b.label === 'greedy');
-  if (vnList.length && grList.length) {
+
+  const matchFor = (list, ref) => {
+    if (!list.length) return null;
+    if (!ref) return list[list.length - 1];
+    const exact = list.filter(b => b.num_games === ref.num_games && b.eval_seed === ref.eval_seed);
+    return (exact.length ? exact : list)[(exact.length ? exact : list).length - 1];
+  };
+
+  if (vnList.length && (grList.length || anList.length)) {
     const vnLast = vnList[vnList.length - 1];
-    const grLast = grList[grList.length - 1];
-    const pct = ((vnLast.mean_6t_dmg / Math.max(1, grLast.mean_6t_dmg)) - 1.0) * 100;
+    const grLast = matchFor(grList, vnLast);
+    const anLast = matchFor(anList, vnLast);
+    const refBase = grLast || anLast;
+    const refName = grLast ? 'Greedy' : 'Analytical';
+    const pct = ((vnLast.mean_6t_dmg / Math.max(1, refBase.mean_6t_dmg)) - 1.0) * 100;
     document.getElementById('anaGain').textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
-    document.getElementById('anaGainSub').textContent = `${Math.round(vnLast.mean_6t_dmg / 1000)}k vs ${Math.round(grLast.mean_6t_dmg / 1000)}k Greedy`;
-    pills.push(`ValueNet achieves <b>+${pct.toFixed(1)}%</b> more 6-Turn DMG than Greedy`);
+
+    if (anLast) {
+      const anPct = ((vnLast.mean_6t_dmg / Math.max(1, anLast.mean_6t_dmg)) - 1.0) * 100;
+      document.getElementById('anaGainSub').textContent =
+          `vs ${refName} • vs Analytical: ${anPct >= 0 ? '+' : ''}${anPct.toFixed(1)}%`;
+      pills.push(
+          `ValueNet vs Analytical: <b>${anPct >= 0 ? '+' : ''}${anPct.toFixed(1)}%</b> ` +
+          `(${Math.round(vnLast.mean_6t_dmg / 1000)}k vs ${Math.round(anLast.mean_6t_dmg / 1000)}k)`
+      );
+      if (vnLast.num_games !== anLast.num_games || vnLast.eval_seed !== anLast.eval_seed) {
+        pills.push(`Seed/game mismatch (${vnLast.num_games}g vs ${anLast.num_games}g) — click Run Quick Benchmark to align`);
+      }
+    } else {
+      document.getElementById('anaGainSub').textContent =
+          `${Math.round(vnLast.mean_6t_dmg / 1000)}k vs ${Math.round(refBase.mean_6t_dmg / 1000)}k ${refName}`;
+    }
+    if (grLast) {
+      pills.push(`ValueNet vs Greedy: <b>${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%</b> 6-Turn DMG`);
+    }
   } else {
     document.getElementById('anaGain').textContent = '—';
-    document.getElementById('anaGainSub').textContent = 'Needs Greedy + ValueNet runs';
+    document.getElementById('anaGainSub').textContent = 'Run Quick Benchmark to measure';
   }
 
   const activeEm = data.hits_vs_em.filter(b => b.count > 0);
@@ -441,14 +498,14 @@ async function loadAnalytics() {
 async function runQuickBench() {
   const btn = document.getElementById('benchBtn');
   btn.disabled = true;
-  btn.textContent = 'Running 16 games...';
+  btn.textContent = 'Running 20 games...';
   try {
-    await api('/api/run_benchmark', {num_games: 16});
+    await api('/api/run_benchmark', {num_games: 20});
     await loadAnalytics();
   } catch (e) {
     toast(e.message, 'error');
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `${iconHtml('play_move')} Run Quick Benchmark (16 Games)`;
+    btn.innerHTML = `${iconHtml('play_move')} Run Quick Benchmark (20 Games)`;
   }
 }

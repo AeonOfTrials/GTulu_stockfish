@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import os
 import threading
 import traceback
 from pathlib import Path
@@ -140,22 +141,23 @@ class CombatSession:
     def analytics_summary(self) -> dict:
         return self.cache.get_analytics_summary(self.model_path)
 
-    def run_quick_benchmark(self, num_games: int = 16) -> dict:
-        from gtulu.offline_trainer import run_benchmark_snapshot
+    def run_quick_benchmark(self, num_games: int = 20) -> dict:
+        from gtulu.offline_trainer import BENCHMARK_SEED, run_benchmark_snapshot
         with self.lock:
             summary = self.cache.get_analytics_summary(self.model_path)
-            next_r = max(1, int(summary["counts"]["max_round"]))
+            cur_r = int(summary["counts"]["max_round"])
             ev = self.vn if self.model_loaded else None
             pri = self.process_priority
         res = run_benchmark_snapshot(
             cache=self.cache,
             vn=ev,
-            round_num=next_r,
+            round_num=cur_r,
             num_games=num_games,
-            threads=1,
+            threads=min(4, os.cpu_count() or 2),
             priority=pri,
             include_baselines=True,
-            seed=2026 + next_r,
+            only_missing_baselines=False,
+            seed=BENCHMARK_SEED,
         )
         return {"benchmarks": res}
 

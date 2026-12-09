@@ -227,10 +227,22 @@ class KnowledgeCache:
                     mean_pleiades_turns REAL NOT NULL,
                     mean_antares_turns REAL NOT NULL,
                     mean_scutum_turns REAL NOT NULL,
-                    mean_mixed_turns REAL NOT NULL
+                    mean_mixed_turns
+                    REAL
+                    NOT
+                    NULL,
+                    eval_seed
+                    INTEGER
+                    NOT
+                    NULL
+                    DEFAULT
+                    0
                 )
                 """
             )
+            b_cols = {r[1] for r in con.execute("PRAGMA table_info(benchmark_runs)").fetchall()}
+            if "eval_seed" not in b_cols:
+                con.execute("ALTER TABLE benchmark_runs ADD COLUMN eval_seed INTEGER NOT NULL DEFAULT 0")
 
     def lookup(self, state: g.GameState, cfg: g.Config, obj: g.ObjectiveSpec) -> dict | None:
         zhex = f"{state.zobrist_hash():016x}"
@@ -361,6 +373,7 @@ class KnowledgeCache:
         mean_antares: float,
         mean_scutum: float,
         mean_mixed: float,
+            eval_seed: int = 0,
     ) -> None:
         with self._connect() as con:
             con.execute(
@@ -368,8 +381,9 @@ class KnowledgeCache:
                 INSERT INTO benchmark_runs (
                     ts, round_num, label, num_games, initial_em, has_e2, base_tent,
                     mean_6t_dmg, median_6t_dmg, p90_6t_dmg, mean_hits, forbidden_per_game,
-                    mean_pleiades_turns, mean_antares_turns, mean_scutum_turns, mean_mixed_turns
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    mean_pleiades_turns, mean_antares_turns, mean_scutum_turns, mean_mixed_turns,
+                    eval_seed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     datetime.now().isoformat(timespec="seconds"),
@@ -388,8 +402,17 @@ class KnowledgeCache:
                     float(mean_antares),
                     float(mean_scutum),
                     float(mean_mixed),
+                    int(eval_seed),
                 ),
             )
+
+    def has_benchmark_baseline(self, label: str, num_games: int, eval_seed: int) -> bool:
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT 1 FROM benchmark_runs WHERE label=? AND num_games=? AND eval_seed=? LIMIT 1",
+                (label, int(num_games), int(eval_seed)),
+            ).fetchone()
+        return row is not None
 
     # ==================== DATABASE MANAGEMENT ====================
 
@@ -541,7 +564,7 @@ class KnowledgeCache:
                 total = con.execute(f"SELECT COUNT(*) FROM benchmark_runs {w}", params).fetchone()[0]
                 raw_rows = con.execute(
                     f"""
-                    SELECT id, ts, round_num, label, num_games, initial_em, has_e2,
+                    SELECT id, ts, round_num, label, num_games, initial_em, has_e2, eval_seed,
                            mean_6t_dmg, median_6t_dmg, p90_6t_dmg, mean_hits, forbidden_per_game
                     FROM benchmark_runs {w}
                     ORDER BY id DESC LIMIT ? OFFSET ?
@@ -552,9 +575,10 @@ class KnowledgeCache:
                     {
                         "id": r[0], "ts": r[1], "round_num": r[2], "label": r[3],
                         "num_games": r[4], "initial_em": r[5], "has_e2": bool(r[6]),
-                        "mean_6t_dmg": round(r[7], 1), "median_6t_dmg": round(r[8], 1),
-                        "p90_6t_dmg": round(r[9], 1), "mean_hits": round(r[10], 2),
-                        "forbidden_per_game": round(r[11], 2),
+                        "eval_seed": int(r[7]),
+                        "mean_6t_dmg": round(r[8], 1), "median_6t_dmg": round(r[9], 1),
+                        "p90_6t_dmg": round(r[10], 1), "mean_hits": round(r[11], 2),
+                        "forbidden_per_game": round(r[12], 2),
                     }
                     for r in raw_rows
                 ]
@@ -666,7 +690,12 @@ class KnowledgeCache:
                 """
                 SELECT round_num, label, num_games, initial_em, has_e2, base_tent,
                        mean_6t_dmg, median_6t_dmg, p90_6t_dmg, mean_hits, forbidden_per_game,
-                       mean_pleiades_turns, mean_antares_turns, mean_scutum_turns, mean_mixed_turns, ts
+                       mean_pleiades_turns,
+                       mean_antares_turns,
+                       mean_scutum_turns,
+                       mean_mixed_turns,
+                       ts,
+                       eval_seed
                 FROM benchmark_runs ORDER BY id ASC
                 """
             ).fetchall()
@@ -789,6 +818,7 @@ class KnowledgeCache:
                 "mean_hits": round(r[9], 2), "forbidden_per_game": round(r[10], 3),
                 "mean_pleiades": round(r[11], 2), "mean_antares": round(r[12], 2),
                 "mean_scutum": round(r[13], 2), "mean_mixed": round(r[14], 2), "ts": r[15],
+                "eval_seed": int(r[16]),
             }
             for r in bench_rows
         ]
