@@ -16,5 +16,8 @@ The hub binds to `127.0.0.1` and is meant to be driven only by its own pages. Ev
 - **`Host`** must be `127.0.0.1`, `localhost` or `[::1]` with the server's port (blocks DNS-rebinding pages). With `--host 0.0.0.0` an IP literal is accepted as well.
 - **`Sec-Fetch-Site: cross-site`** is refused, and a POST **`Origin`**, when present, must be this server's own origin (`null` is refused). Requests without an `Origin` (curl, tests) are fine.
 - **POST bodies** must be `Content-Type: application/json` (a plain `text/plain` form post is the classic CSRF vector) and at most 48 MB.
-- Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; the HTML page also gets a Content-Security-Policy (`connect-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`). Scripts still allow `'unsafe-inline'` because the UI uses inline handlers (see `ARCH-1` in `TODO.md`).
+- Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+  `Cache-Control: no-store`; the HTML page also gets a Content-Security-Policy (`connect-src 'self'`,
+  `frame-ancestors 'none'`, `object-src 'none'`). Scripts still allow `'unsafe-inline'` because the UI uses inline
+  handlers.
 - Unhandled errors in a GET come back as a JSON 400/500 instead of a dropped connection. A rejected POST has its (small, <= 1 MB) body read first, because closing a socket with unread data makes Windows reset the connection and the client would lose the error reply.
