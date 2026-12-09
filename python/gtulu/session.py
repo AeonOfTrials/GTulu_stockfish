@@ -32,6 +32,27 @@ def _res_to_ranked(res: g.SearchResult) -> list[dict]:
     ]
 
 
+def _parse_rune_grant(code: str) -> tuple[g.Rune, int]:
+    """Parse 'AL' -> (Rune.Alter, 5) or 'AL(0)' / 'AL0' -> (Rune.Alter, 0)."""
+    s = str(code).strip().upper()
+    is_zero = s.endswith("(0)") or s.endswith("0")
+    r_str = s[:-3] if s.endswith("(0)") else (s[:-1] if s.endswith("0") else s)
+    return g.str_to_rune(r_str), (0 if is_zero else 5)
+
+
+def _split_draw_and_conjured(card_codes: list[str]) -> tuple[list[int], list[int]]:
+    """Standard codes draw from draw/discard; '+CODE' conjures an extra copy straight into hand."""
+    deck_cards: list[int] = []
+    conjured: list[int] = []
+    for raw in card_codes:
+        tok = str(raw).strip()
+        if tok.startswith("+"):
+            conjured.append(g.str_to_card(tok[1:]))
+        else:
+            deck_cards.append(g.str_to_card(tok))
+    return deck_cards, conjured
+
+
 VALID_PHASES = frozenset({
     "awaiting_turn_draw", "ready", "awaiting_herald", "awaiting_beckon",
     "awaiting_expand", "awaiting_alter", "awaiting_recast", "finished",
@@ -51,8 +72,8 @@ def check_state_invariants(s: g.GameState, cfg: g.Config, phase: str) -> None:
     if int(s.orbit_len) > 3:
         raise ValueError("Orbit cannot hold more than 3 Asterisms")
     total = int(s.total_asterisms_conserved())
-    if total != 45:
-        raise ValueError(f"The Asterism deck must hold exactly 45 cards (found {total})")
+    if total < 45 or total > 90:
+        raise ValueError(f"The Asterism deck must hold 45..90 cards (found {total})")
 
 
 class CombatSession:
@@ -207,6 +228,28 @@ class CombatSession:
             self.state_version, self.analysis_version = versions     # nothing changed, so nothing to redraw
             raise
 
+    def _grant_cards_and_runes(self, deck_cards: list[int], conjured: list[int],
+                               parsed_runes: list[tuple[g.Rune, int]]) -> None:
+        if deck_cards:
+            g.apply_manual_draw(self.state, deck_cards)
+        if conjured:
+            hand = list(self.state.hand_ast)
+            for cid in conjured:
+                if hand[cid] + self.state.draw_hist[cid] + self.state.discard_hist[cid] >= 45:
+                    raise ValueError(f"Too many copies of {g.card_to_str(cid)}")
+                hand[cid] += 1
+            self.state.hand_ast = hand
+        if parsed_runes:
+            r5 = list(self.state.hand_rune_5)
+            r0 = list(self.state.hand_rune_0)
+            for rune_obj, tier in parsed_runes:
+                if tier == 0:
+                    r0[int(rune_obj)] += 1
+                else:
+                    r5[int(rune_obj)] += 1
+            self.state.hand_rune_5 = r5
+            self.state.hand_rune_0 = r0
+
     def undo(self) -> bool:
         self.stop_background_search()
         with self.lock:
@@ -263,19 +306,32 @@ class CombatSession:
     def current_objective(self) -> g.ObjectiveSpec:
         return make_objective(self.mode, self.custom_weights, horizon_turns=self.horizon_turns)
 
-    def submit_turn_draw(self, card_codes: list[str], r0_code: str, r1_code: str) -> None:
+    def submit_turn_draw(
+            self,
+            card_codes: list[str],
+            r0_code: str | None = None,
+            r1_code: str | None = None,
+            runes: list[str] | None = None,
+    ) -> None:
         self.stop_background_search()
+        rune_codes = list(runes) if runes is not None else (
+            [r0_code, r1_code] if (r0_code is not None and r1_code is not None) else [])
         with self.lock:
             if self.phase != "awaiting_turn_draw":
                 raise RuntimeError(f"Cannot submit turn draw in phase={self.phase}")
-            if len(card_codes) != 4:
-                raise ValueError("Turn start requires exactly 4 Asterisms")
-            cards = [g.str_to_card(c) for c in card_codes]
-            r0 = g.str_to_rune(r0_code)
-            r1 = g.str_to_rune(r1_code)
+            if int(self.state.turn) > 6:
+                raise RuntimeError("Special form already ended (turn > 6)")
+            if len(card_codes) < 4:
+                raise ValueError("Turn start requires at least 4 Asterisms")
+            if len(rune_codes) < 2:
+                raise ValueError("Turn start requires at least 2 Runes")
+            deck_cards, conjured = _split_draw_and_conjured(card_codes)
+            parsed_runes = [_parse_rune_grant(rc) for rc in rune_codes]
             with self._txn():
                 self.turn_dmg = 0.0
-                g.start_turn_manual(self.state, cards, r0, r1)
+                self._grant_cards_and_runes(deck_cards, conjured, parsed_runes)
+                self.state.asterisms_played_this_turn = 0
+                self.state.e2_used_this_turn = False
                 self.phase = "ready"
                 self.last_analysis = None
 
@@ -391,28 +447,30 @@ class CombatSession:
 
     def resolve_beckon(self, card_codes: list[str]) -> None:
         self.stop_background_search()
-        if len(card_codes) != 2:
-            raise ValueError("Beckon draws 2 Asterisms")
-        cards = [g.str_to_card(c) for c in card_codes]
+        if len(card_codes) < 2:
+            raise ValueError("Beckon draws at least 2 Asterisms")
+        deck_cards, conjured = _split_draw_and_conjured(card_codes)
         with self.lock:
             if self.phase != "awaiting_beckon":
                 raise RuntimeError("Not awaiting Beckon")
             with self._txn():
-                g.apply_manual_draw(self.state, cards)
+                self._grant_cards_and_runes(deck_cards, conjured, [])
                 self.phase = "ready"
                 self.pending_meta = {}
                 self.last_analysis = None
 
     def resolve_expand(self, rune_codes: list[str]) -> None:
         self.stop_background_search()
-        if len(rune_codes) != 3 or len(set(rune_codes)) != 3:
-            raise ValueError("Expand requires 3 distinct Runes")
-        runes = [g.str_to_rune(r) for r in rune_codes]
+        if len(rune_codes) < 3:
+            raise ValueError("Expand requires at least 3 Runes")
+        parsed_runes = [_parse_rune_grant(r) for r in rune_codes]
+        if len({r for r, _ in parsed_runes[:3]}) != 3:
+            raise ValueError("Expand requires 3 distinct base Runes")
         with self.lock:
             if self.phase != "awaiting_expand":
                 raise RuntimeError("Not awaiting Expand")
             with self._txn():
-                g.apply_expand_manual(self.state, runes)
+                self._grant_cards_and_runes([], [], parsed_runes)
                 self.phase = "ready"
                 self.pending_meta = {}
                 self.last_analysis = None
@@ -431,20 +489,29 @@ class CombatSession:
                 self.pending_meta = {}
                 self.last_analysis = None
 
-    def resolve_recast(self, card_codes: list[str], r0_code: str, r1_code: str) -> None:
+    def resolve_recast(
+            self,
+            card_codes: list[str],
+            r0_code: str | None = None,
+            r1_code: str | None = None,
+            runes: list[str] | None = None,
+    ) -> None:
         self.stop_background_search()
-        if len(card_codes) != 4:
-            raise ValueError("Recast draws 4 Asterisms")
-        if r0_code.upper() == r1_code.upper():
+        rune_codes = list(runes) if runes is not None else (
+            [r0_code, r1_code] if (r0_code is not None and r1_code is not None) else [])
+        if len(card_codes) < 4:
+            raise ValueError("Recast draws at least 4 Asterisms")
+        if len(rune_codes) < 2:
+            raise ValueError("Recast generates at least 2 Runes")
+        deck_cards, conjured = _split_draw_and_conjured(card_codes)
+        parsed_runes = [_parse_rune_grant(rc) for rc in rune_codes]
+        if parsed_runes[0][0] == parsed_runes[1][0]:
             raise ValueError("Recast generates 2 distinct Runes")
-        cards = [g.str_to_card(c) for c in card_codes]
-        r0 = g.str_to_rune(r0_code)
-        r1 = g.str_to_rune(r1_code)
         with self.lock:
             if self.phase != "awaiting_recast":
                 raise RuntimeError("Not awaiting Recast")
             with self._txn():
-                g.apply_recast_manual(self.state, cards, r0, r1)
+                self._grant_cards_and_runes(deck_cards, conjured, parsed_runes)
                 self.phase = "ready"
                 self.pending_meta = {}
                 self.last_analysis = None

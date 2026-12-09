@@ -361,7 +361,12 @@ def make_handler(
                     )
                     self._send_json(HTTPStatus.OK, {"ok": True})
                 elif path == "/api/draw_turn":
-                    session.submit_turn_draw(body["cards"], body["r0"], body["r1"])
+                    session.submit_turn_draw(
+                        body["cards"],
+                        body.get("r0"),
+                        body.get("r1"),
+                        runes=body.get("runes"),
+                    )
                     self._send_json(HTTPStatus.OK, {"ok": True})
                 elif path == "/api/play":
                     res = session.play_action(body["action"])
@@ -382,7 +387,12 @@ def make_handler(
                     session.resolve_alter(body["cards"])
                     self._send_json(HTTPStatus.OK, {"ok": True})
                 elif path == "/api/resolve_recast":
-                    session.resolve_recast(body["cards"], body["r0"], body["r1"])
+                    session.resolve_recast(
+                        body["cards"],
+                        body.get("r0"),
+                        body.get("r1"),
+                        runes=body.get("runes"),
+                    )
                     self._send_json(HTTPStatus.OK, {"ok": True})
                 elif path == "/api/analyze_start":
                     snap = session.start_background_analysis(

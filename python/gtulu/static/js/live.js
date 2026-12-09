@@ -8,6 +8,8 @@ let needAst = 0, needRune = 0, selAst = [], selRunes = [], alterChoices = [];
 let lastShownError = null;
 let forceFormSync = false;     // set after loading a save: replace even the fields the user edited
 const DISTINCT_RUNE_PHASES = ['awaiting_recast', 'awaiting_expand', 'awaiting_herald'];
+const AST_OVERFLOW_PHASES = ['awaiting_turn_draw', 'awaiting_recast', 'awaiting_beckon'];
+const RUNE_OVERFLOW_PHASES = ['awaiting_turn_draw', 'awaiting_recast', 'awaiting_expand'];
 
 function cardCls(c) { return 'btn-' + c[0]; }
 
@@ -277,33 +279,75 @@ function setupInputPanel() {
     }).join('');
   }
 
+  const allowAstOverflow = AST_OVERFLOW_PHASES.includes(p);
+  const allowRuneOverflow = RUNE_OVERFLOW_PHASES.includes(p);
+  const astOver = allowAstOverflow && selAst.length > needAst;
+  const runeOver = allowRuneOverflow && selRunes.length > needRune;
+
   document.getElementById('cardPickerSection').style.display = needAst > 0 ? 'block' : 'none';
   document.getElementById('runePickerSection').style.display = needRune > 0 ? 'block' : 'none';
-  document.getElementById('astNeed').textContent = `${selAst.length}/${needAst}`;
-  document.getElementById('runeNeed').textContent = `${selRunes.length}/${needRune}`;
-  document.getElementById('astTray').innerHTML = selAst.map((c, i) => `<span class="chip ${esc(cardCls(c))}" onclick="selAst.splice(${i},1);setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${esc(c)} ×</span>`).join('');
-  document.getElementById('runeTray').innerHTML = selRunes.map((r, i) => `<span class="chip btn-R" onclick="selRunes.splice(${i},1);setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${esc(r)} ×</span>`).join('');
+
+  const astNeedEl = document.getElementById('astNeed');
+  astNeedEl.textContent = astOver
+      ? `${selAst.length}/${needAst} (+${selAst.length - needAst} overflow)`
+      : `${selAst.length}/${needAst}`;
+  astNeedEl.classList.toggle('over-deal', astOver);
+
+  const runeNeedEl = document.getElementById('runeNeed');
+  runeNeedEl.textContent = runeOver
+      ? `${selRunes.length}/${needRune} (+${selRunes.length - needRune} overflow)`
+      : `${selRunes.length}/${needRune}`;
+  runeNeedEl.classList.toggle('over-deal', runeOver);
+
+  document.getElementById('astTray').innerHTML = selAst.map((c, i) => {
+    const base = c.startsWith('+') ? c.slice(1) : c;
+    const cls = (i >= needAst ? 'overflow ' : '') + cardCls(base);
+    return `<span class="chip ${esc(cls)}" onclick="selAst.splice(${i},1);setupInputPanel()">${iconHtml(SET_ICON_KEY[base[0]])} ${esc(c)} ×</span>`;
+  }).join('');
+
+  document.getElementById('runeTray').innerHTML = selRunes.map((r, i) => {
+    const base = r.replace(/\(0\)$/, '');
+    const cls = (i >= needRune ? 'overflow ' : '') + 'btn-R';
+    return `<span class="chip ${esc(cls)}" onclick="selRunes.splice(${i},1);setupInputPanel()">${iconHtml(RUNE_ICON_KEY[base])} ${esc(r)} ×</span>`;
+  }).join('');
 
   // Only offer what can actually be drawn: copies left in the draw pile (plus the discard pile when this draw reshuffles).
   const stP = snap.state;
-  const reshuffle = needAst > 0 && needAst > stP.total_draw;
+  const deckSelAst = selAst.filter(c => !c.startsWith('+'));
+  const reshuffle = needAst > 0 && Math.max(needAst, deckSelAst.length + 1) > stP.total_draw && stP.total_discard > 0 && needAst > stP.total_draw;
+  const reshuffleExact = needAst > 0 && (needAst > stP.total_draw || deckSelAst.length >= stP.total_draw);
   const left = {};
-  for (const c of CARDS) left[c] = (stP.draw_hist[c] || 0) + (reshuffle ? (stP.discard_hist[c] || 0) : 0);
-  for (const c of selAst) if (c in left) left[c] -= 1;
-  document.getElementById('astHint').textContent = reshuffle
-    ? `Only ${stP.total_draw} card(s) left in the draw pile: enter those first, the rest comes from the reshuffled discard pile.`
-    : '';
+  for (const c of CARDS) left[c] = (stP.draw_hist[c] || 0) + (reshuffleExact ? (stP.discard_hist[c] || 0) : 0);
+  for (const c of deckSelAst) if (c in left) left[c] -= 1;
+
+  const hintsAst = [];
+  if (needAst > 0 && needAst > stP.total_draw) {
+    hintsAst.push(`Only ${stP.total_draw} card(s) left in the draw pile: enter those first, the rest comes from the reshuffled discard pile.`);
+  }
+  if (astOver) {
+    hintsAst.push(`Over standard deal (+${selAst.length - needAst} Asterism — drawn from pile; prefix +Card in text to conjure).`);
+  }
+  document.getElementById('astHint').textContent = hintsAst.join(' ');
+
   document.getElementById('astButtons').innerHTML = CARDS.map(c => {
     const n = left[c];
-    const off = selAst.length >= needAst || n <= 0;
+    const capBlocked = !allowAstOverflow && selAst.length >= needAst;
+    const off = capBlocked || n <= 0;
     return `<button class="${cardCls(c)}" ${off ? 'disabled' : ''} title="${n} left" onclick="selAst.push('${c}');setupInputPanel()">${iconHtml(SET_ICON_KEY[c[0]])} ${c}<small class="left">×${n}</small></button>`;
   }).join('');
 
-  const distinct = DISTINCT_RUNE_PHASES.includes(p);          // Herald / Expand / Recast offer distinct runes
-  document.getElementById('runeHint').textContent = distinct ? 'These runes are all different - each one can be picked once.' : '';
+  const distinct = DISTINCT_RUNE_PHASES.includes(p);          // Herald / Expand / Recast base runes are distinct
+  const baseRunes = selRunes.map(r => r.replace(/\(0\)$/, ''));
+  const hintsRune = [];
+  if (distinct) hintsRune.push('These runes are all different - each one can be picked once.');
+  if (runeOver) hintsRune.push(`Over standard deal (+${selRunes.length - needRune} Rune). Shift-click a rune for 0-cost.`);
+  document.getElementById('runeHint').textContent = hintsRune.join(' ');
+
   document.getElementById('runeButtons').innerHTML = RUNES.map(r => {
-    const off = selRunes.length >= needRune || (distinct && selRunes.includes(r));
-    return `<button class="btn-R" ${off ? 'disabled' : ''} onclick="selRunes.push('${r}');setupInputPanel()">${iconHtml(RUNE_ICON_KEY[r])} ${r} (${RUNE_NAMES[r]})</button>`;
+    const capBlocked = !allowRuneOverflow && selRunes.length >= needRune;
+    const distinctBlocked = distinct && (!allowRuneOverflow || selRunes.length < needRune) && baseRunes.includes(r);
+    const off = capBlocked || distinctBlocked;
+    return `<button class="btn-R" data-rune="${r}" ${off ? 'disabled' : ''}>${iconHtml(RUNE_ICON_KEY[r])} ${r} (${RUNE_NAMES[r]})</button>`;
   }).join('');
 }
 
@@ -313,13 +357,16 @@ async function submitPending() {
   try {
     const qt = document.getElementById('quickText').value.trim();
     if (qt) {
-      if (qt.includes('|')) { const [l, r] = qt.split('|'); selAst = l.trim().split(/\s+/).map(x => x.toUpperCase()); selRunes = r.trim().split(/\s+/).map(x => x.toUpperCase()); }
-      else if (needAst > 0) selAst = qt.split(/\s+/).map(x => x.toUpperCase());
-      else selRunes = qt.split(/\s+/).map(x => x.toUpperCase());
+      if (qt.includes('|')) {
+        const [l, r] = qt.split('|');
+        selAst = l.trim().split(/\s+/).filter(Boolean).map(x => x.toUpperCase());
+        selRunes = r.trim().split(/\s+/).filter(Boolean).map(x => x.toUpperCase());
+      } else if (needAst > 0) selAst = qt.split(/\s+/).filter(Boolean).map(x => x.toUpperCase());
+      else selRunes = qt.split(/\s+/).filter(Boolean).map(x => x.toUpperCase());
     }
     const p = snap.phase;
-    if (p === 'awaiting_turn_draw') await api('/api/draw_turn', { cards: selAst, r0: selRunes[0], r1: selRunes[1] });
-    else if (p === 'awaiting_recast') await api('/api/resolve_recast', { cards: selAst, r0: selRunes[0], r1: selRunes[1] });
+    if (p === 'awaiting_turn_draw') await api('/api/draw_turn', {cards: selAst, runes: selRunes});
+    else if (p === 'awaiting_recast') await api('/api/resolve_recast', {cards: selAst, runes: selRunes});
     else if (p === 'awaiting_beckon') await api('/api/resolve_beckon', { cards: selAst });
     else if (p === 'awaiting_expand') await api('/api/resolve_expand', { runes: selRunes });
     else if (p === 'awaiting_alter') await api('/api/resolve_alter', { cards: alterChoices });
@@ -451,6 +498,13 @@ document.addEventListener('DOMContentLoaded', () => {
   for (const id of ['handAstBox', 'handRuneBox', 'rankBody']) {
     document.getElementById(id).addEventListener('click', onMoveClick);
   }
+  document.getElementById('runeButtons').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-rune]');
+    if (!b || b.disabled) return;
+    const code = ev.shiftKey ? `${b.dataset.rune}(0)` : b.dataset.rune;
+    selRunes.push(code);
+    setupInputPanel();
+  });
 });
 
 // ---------------------------------------------------------------------------
