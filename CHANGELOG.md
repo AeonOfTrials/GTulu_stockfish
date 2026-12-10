@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.5 — Fixed-seed CRN benchmarking & overflow card/rune entry (2026-12-10)
+
+- **Fixed:** Visual Analyzer baselines (`Greedy` & `Analytical`) now auto-populate whenever missing for the
+  `(num_games, eval_seed)` suite instead of only on Round 1
+  - Locked training and Quick Benchmark (`20` games) to shared CRN `seed=2026` (`eval_seed` column migration in SQLite)
+- **Improved:** Visual Analyzer renders single-run baselines as full-width dashed reference lines, adds
+  `ValueNet vs Analytical` gain readout, and keeps Strategy Mix readable across rounds
+- **Added:** Overflow Asterisms & Runes entry directly in Live Advisor pickers and quick-text input with
+  over-standard-deal hints and dashed overflow chips
+  - `Shift+Click` (or `(0)` suffix) adds a `0`-cost overflow Rune; `+Card` in text conjures extra copies outside the
+    pile; saves allow `45..90` cards
+
 ## v0.2.4 — Transactional input, atomic saves, localhost hardening & a setup form bound to the live session (2026-12-06)
 
 - **Fixed:** Transactional input: a rejected manual draw, Alter outcome or save file leaves the game, log and undo stack untouched
@@ -16,9 +28,9 @@
 
 - **Added:** Interactive **3D/2D Changelog Roadmap** (`changelog.js`) with *C²-smooth* S-curves, color-fulcrum blending,
   sharp Z-turns, pocket-fitting cards, and cursor-proximity blur
-    - Defaults to **2D Pan** focused on the latest release alongside a scrollable right-side timeline, with toggleable
-      **Free 3D** orbit (`Left-Drag` orbit, `Middle-Drag` pan, `Wheel` zoom)
-    - Added `--major` flag in `gtulu.release` and `zzz/` build script auto-discovery
+  - Defaults to **2D Pan** focused on the latest release alongside a scrollable right-side timeline, with toggleable
+    **Free 3D** orbit (`Left-Drag` orbit, `Middle-Drag` pan, `Wheel` zoom)
+  - Added `--major` flag in `gtulu.release` and `zzz/` build script auto-discovery
 - **Added:** Dedicated **Assets Manager** workspace (`#viewAssets`) for live `.png` wallpaper upload/delete/marquee
   preview (`Set`/`×`), 33 custom icon slots, and full **Saved Loadout** create/edit
 - **Improved:** Revamped **DB Management** into a Studio Console with storage bar, `T1–T6` replay gauges, paginated
@@ -31,8 +43,8 @@
 ## v0.2.2 — Automated Change Logger & Build Script Reorganization (2026-12-03)
 
 - **Added:** Interactive change logger (`python -m gtulu.release`) with strict forward-only SemVer validation
-    - Automatically syncs anchored app versions across `pyproject.toml`, C++ `bindings.cpp`, and Web UI
-    - Generates root `CHANGELOG.md` and renders **rich text** + nested bullets in the Web UI
+  - Automatically syncs anchored app versions across `pyproject.toml`, C++ `bindings.cpp`, and Web UI
+  - Generates root `CHANGELOG.md` and renders **rich text** + nested bullets in the Web UI
 - **Changed:** Moved `build.ps1` and `build_and_test.ps1` into `zzz/` with automatic path discovery via `--build` and
   `--test`
 

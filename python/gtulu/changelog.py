@@ -1,8 +1,28 @@
 from __future__ import annotations
 
-APP_VERSION = "0.2.4"
+APP_VERSION = "0.2.5"
 
 CHANGELOG: list[dict] = [
+    {
+        "version": '0.2.5',
+        "date": '2026-12-10',
+        "title": 'Fixed-seed CRN benchmarking & overflow card/rune entry',
+        "highlights": [
+            {
+                "text": '**Fixed:** Visual Analyzer baselines (`Greedy` & `Analytical`) now auto-populate whenever missing for the `(num_games, eval_seed)` suite instead of only on Round 1',
+                "sub": [
+                    'Locked training and Quick Benchmark (`20` games) to shared CRN `seed=2026` (`eval_seed` column migration in SQLite)',
+                ],
+            },
+            '**Improved:** Visual Analyzer renders single-run baselines as full-width dashed reference lines, adds `ValueNet vs Analytical` gain readout, and keeps Strategy Mix readable across rounds',
+            {
+                "text": '**Added:** Overflow Asterisms & Runes entry directly in Live Advisor pickers and quick-text input with over-standard-deal hints and dashed overflow chips',
+                "sub": [
+                    '`Shift+Click` (or `(0)` suffix) adds a `0`-cost overflow Rune; `+Card` in text conjures extra copies outside the pile; saves allow `45..90` cards',
+                ],
+            },
+        ],
+    },
     {
         "version": '0.2.4',
         "date": '2026-12-06',
