@@ -5,12 +5,18 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <numeric>
 #include <random>
 #include <thread>
+#include <tuple>
 
 namespace gtulu {
 
 namespace {
+
+inline bool is_cancelled(std::atomic<bool>* cancel_flag) {
+    return cancel_flag && cancel_flag->load(std::memory_order_relaxed);
+}
 
 Action pick_greedy_action(const GameState& s, const Config& cfg, const ObjectiveSpec& obj) {
     for (int r = 0; r < NUM_RUNE_TYPES; ++r) {
@@ -50,7 +56,8 @@ void play_one_turn_with_solver(
     const SearchOptions& opts,
     std::mt19937_64& rng,
     SimGameStats& stats,
-    const std::string& policy
+    const std::string& policy,
+    std::atomic<bool>* cancel_flag
 ) {
     start_turn_rng(s, rng);
     int safety = 0;
@@ -60,6 +67,7 @@ void play_one_turn_with_solver(
     int orbit_idx = 0;
 
     while (s.turn == cur_turn && safety < 64) {
+        if (is_cancelled(cancel_flag)) break;
         ++safety;
         Action act{};
         if (policy == "greedy") {
@@ -67,8 +75,8 @@ void play_one_turn_with_solver(
         } else {
             SearchOptions local_opts = opts;
             local_opts.seed = rng();
-            auto res = solver.analyze(s, cfg, obj, local_opts, nullptr);
-            if (res.ranked_actions.empty()) break;
+            auto res = solver.analyze(s, cfg, obj, local_opts, cancel_flag);
+            if (res.cancelled || is_cancelled(cancel_flag) || res.ranked_actions.empty()) break;
             act = res.ranked_actions.front().action;
         }
 
@@ -98,7 +106,8 @@ void play_one_turn_with_solver(
                 } else {
                     SearchOptions local_opts = opts;
                     local_opts.seed = rng();
-                    auto ranked = solver.rank_herald_choices(s, h_opts, cfg, obj, local_opts, nullptr);
+                    auto ranked = solver.rank_herald_choices(s, h_opts, cfg, obj, local_opts, cancel_flag);
+                    if (is_cancelled(cancel_flag) || ranked.empty()) break;
                     Rune pick = static_cast<Rune>(ranked.front().action.param);
                     if (pick == Rune::Herald && ++herald_chains > 8) {
                         for (const auto& cand : ranked) {
@@ -129,7 +138,8 @@ SimCampaignResult simulate_games_batch(
     const std::string& policy,
     int num_threads,
     uint64_t seed,
-    bool collect_snapshots
+    bool collect_snapshots,
+    std::atomic<bool>* cancel_flag
 ) {
     set_process_priority(opts.process_priority);
     const auto t0 = std::chrono::steady_clock::now();
@@ -149,16 +159,18 @@ SimCampaignResult simulate_games_batch(
             local_opts.tt_log2_size = std::min(opts.tt_log2_size, 14);
 
             for (int g_idx = tid; g_idx < num_games; g_idx += workers) {
+                if (is_cancelled(cancel_flag)) break;
                 std::mt19937_64 rng(seed ^ (0x9E3779B97F4A7C15ULL * static_cast<uint64_t>(g_idx + 1)));
                 const Config& cfg = configs[static_cast<size_t>(g_idx) % configs.size()];
                 GameState s = create_initial_state(cfg);
                 SimGameStats stats;
 
                 for (int t = 1; t <= 6; ++t) {
+                    if (is_cancelled(cancel_flag)) break;
                     if (collect_snapshots) {
                         thread_snaps[tid].push_back({s, cfg, obj});
                     }
-                    play_one_turn_with_solver(s, cfg, obj, solver, local_opts, rng, stats, policy);
+                    play_one_turn_with_solver(s, cfg, obj, solver, local_opts, rng, stats, policy, cancel_flag);
                 }
                 stats.final_em = s.etched_memory;
                 stats.final_stacks = s.stars_surge_stacks;
@@ -200,11 +212,24 @@ std::vector<BellmanSample> generate_bellman_targets(
     const SearchOptions& opts,
     const ValueNetEvaluator* evaluator,
     int num_threads,
-    uint64_t seed
+    uint64_t seed,
+    std::atomic<bool>* cancel_flag
 ) {
     set_process_priority(opts.process_priority);
     std::vector<BellmanSample> samples(batch.size());
     if (batch.empty()) return samples;
+
+    // Group indices by config/objective signature so workers reuse TT without clearing on every sample
+    std::vector<size_t> order(batch.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t ia, size_t ib) {
+        const auto& a = batch[ia];
+        const auto& b = batch[ib];
+        return std::tie(a.cfg.atk, a.cfg.def_stat, a.cfg.init_base_tentacle_dmg,
+                        a.cfg.tentacle_dmg_bonus_pct, a.cfg.has_e2, a.obj.horizon_turns, a.obj.w_hits) <
+               std::tie(b.cfg.atk, b.cfg.def_stat, b.cfg.init_base_tentacle_dmg,
+                        b.cfg.tentacle_dmg_bonus_pct, b.cfg.has_e2, b.obj.horizon_turns, b.obj.w_hits);
+    });
 
     int k_draws = std::max(1, draws_per_state);
     int workers = std::clamp(num_threads, 1, static_cast<int>(batch.size()));
@@ -216,7 +241,13 @@ std::vector<BellmanSample> generate_bellman_targets(
             SearchOptions local_opts = opts;
             local_opts.tt_log2_size = std::min(opts.tt_log2_size, 14);
 
-            for (size_t idx = static_cast<size_t>(tid); idx < batch.size(); idx += static_cast<size_t>(workers)) {
+            const size_t n = order.size();
+            const size_t begin = (n * static_cast<size_t>(tid)) / static_cast<size_t>(workers);
+            const size_t end = (n * static_cast<size_t>(tid + 1)) / static_cast<size_t>(workers);
+
+            for (size_t pos = begin; pos < end; ++pos) {
+                if (is_cancelled(cancel_flag)) break;
+                const size_t idx = order[pos];
                 const auto& snap = batch[idx];
                 std::mt19937_64 rng(seed ^ (0xBF58476D1CE4E5B9ULL * static_cast<uint64_t>(idx + 1)));
 
@@ -224,22 +255,28 @@ std::vector<BellmanSample> generate_bellman_targets(
                 double sum_hits = 0.0;
                 double sum_shield = 0.0;
                 double sum_atk_red = 0.0;
+                int completed_draws = 0;
 
                 for (int k = 0; k < k_draws; ++k) {
+                    if (is_cancelled(cancel_flag)) break;
                     GameState hand_state = snap.state;
                     start_turn_rng(hand_state, rng);
                     local_opts.seed = rng();
-                    auto res = solver.analyze(hand_state, snap.cfg, snap.obj, local_opts, nullptr);
+                    auto res = solver.analyze(hand_state, snap.cfg, snap.obj, local_opts, cancel_flag);
+                    if (res.cancelled || is_cancelled(cancel_flag)) break;
                     if (!res.ranked_actions.empty()) {
                         const EvalVec& best = res.ranked_actions.front().eval;
                         sum_dmg += best.total_dmg;
                         sum_hits += best.total_hits;
                         sum_shield += best.shield;
                         sum_atk_red += best.atk_red;
+                        ++completed_draws;
                     }
                 }
 
-                double inv_k = 1.0 / static_cast<double>(k_draws);
+                if (completed_draws == 0 || is_cancelled(cancel_flag)) break;
+
+                double inv_k = 1.0 / static_cast<double>(completed_draws);
                 double avg_dmg = sum_dmg * inv_k;
                 double avg_hits = sum_hits * inv_k;
                 double avg_shield = sum_shield * inv_k;
@@ -247,7 +284,8 @@ std::vector<BellmanSample> generate_bellman_targets(
 
                 BoundaryFeatures bf = extract_boundary_features(snap.state, snap.cfg, snap.obj);
                 const EvalVec& base = bf.analytical_base;
-                double rem = static_cast<double>(std::max(1, 7 - static_cast<int>(snap.state.turn)));
+                const int max_t = std::clamp(static_cast<int>(snap.obj.horizon_turns), 1, 6);
+                double rem = static_cast<double>(std::max(1, (max_t + 1) - static_cast<int>(snap.state.turn)));
 
                 BellmanSample out;
                 out.features = bf.x;

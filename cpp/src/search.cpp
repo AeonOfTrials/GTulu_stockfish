@@ -49,6 +49,20 @@ GameState canonicalize_for_tt(const GameState& s) {
     return c;
 }
 
+// Playing Asterisms never grants EM; only Recast (already affordable) can grant Aftershock EM.
+bool any_rune_possible_this_turn(const GameState& s) {
+    for (int r = 0; r < NUM_RUNE_TYPES; ++r) {
+        if (s.hand_rune_0[r] > 0) return true;
+    }
+    const uint8_t min_cost = (s.has_e2 && !s.e2_used_this_turn) ? 3 : 5;
+    if (s.etched_memory >= min_cost) {
+        for (int r = 0; r < NUM_RUNE_TYPES; ++r) {
+            if (s.hand_rune_5[r] > 0) return true;
+        }
+    }
+    return false;
+}
+
 uint8_t effective_recast_tag(const GameState& s, int recast_rem) {
     bool has_recast = (s.hand_rune_0[static_cast<int>(Rune::Recast)] > 0) ||
                       (s.hand_rune_5[static_cast<int>(Rune::Recast)] > 0 && s.etched_memory >= 3);
@@ -288,34 +302,126 @@ void ExpectimaxSolver::tt_store(
     }
 }
 
-std::vector<Action> ExpectimaxSolver::legal_actions(const GameState& s, int recast_rem, int depth) const {
-    std::vector<Action> acts;
+ExpectimaxSolver::ActionList ExpectimaxSolver::legal_actions(
+    const GameState& s,
+    int recast_rem,
+    int depth,
+    int shift_streak
+) const {
+    ActionList acts;
     if (s.orbit_len >= 3 || s.turn > 6) return acts;
 
     const bool prune_recast = (depth >= 1) && (s.orbit_len < 2) &&
                               (s.total_hand_asterisms() >= static_cast<uint32_t>(2 - s.orbit_len));
+    const bool prune_gleam = (shift_streak < 0) || (shift_streak >= 4);
+    const bool prune_dim = (shift_streak > 0) || (shift_streak <= -4);
 
     for (int r = 0; r < NUM_RUNE_TYPES; ++r) {
         if (r == static_cast<int>(Rune::Recast) && (recast_rem <= 0 || prune_recast)) continue;
+        if (r == static_cast<int>(Rune::Gleam) && prune_gleam) continue;
+        if (r == static_cast<int>(Rune::Dim) && prune_dim) continue;
         if (s.hand_rune_0[r] > 0) {
-            acts.push_back({ActionType::PlayRune0, static_cast<uint8_t>(r)});
+            acts.push({ActionType::PlayRune0, static_cast<uint8_t>(r)});
         }
     }
     for (int r = 0; r < NUM_RUNE_TYPES; ++r) {
         if (r == static_cast<int>(Rune::Recast) && (recast_rem <= 0 || prune_recast)) continue;
+        if (r == static_cast<int>(Rune::Gleam) && prune_gleam) continue;
+        if (r == static_cast<int>(Rune::Dim) && prune_dim) continue;
         if (s.hand_rune_5[r] > 0) {
             uint8_t cost = get_effective_rune_cost(s, static_cast<Rune>(r), 5);
             if (s.etched_memory >= cost) {
-                acts.push_back({ActionType::PlayRune5, static_cast<uint8_t>(r)});
+                acts.push({ActionType::PlayRune5, static_cast<uint8_t>(r)});
             }
         }
     }
     for (int c = 0; c < NUM_CARD_TYPES; ++c) {
         if (s.hand_ast[c] > 0) {
-            acts.push_back({ActionType::PlayAsterism, static_cast<uint8_t>(c)});
+            acts.push({ActionType::PlayAsterism, static_cast<uint8_t>(c)});
         }
     }
     return acts;
+}
+
+ExpectimaxSolver::NodeResult ExpectimaxSolver::solve_deterministic_asterisms(
+    const GameState& s,
+    const Config& cfg,
+    const ObjectiveSpec& obj,
+    SearchContext& ctx
+) const {
+    const uint32_t need = 3u - static_cast<uint32_t>(s.orbit_len);
+    if (s.total_hand_asterisms() < need) {
+        EvalVec penalty;
+        penalty.score = -1e18;
+        return {penalty, true};
+    }
+
+    EvalVec best{};
+    bool first = true;
+
+    if (need == 1u) {
+        for (int c1 = 0; c1 < NUM_CARD_TYPES; ++c1) {
+            if (s.hand_ast[c1] == 0) continue;
+            GameState s1 = s;
+            StepResult st1 = play_asterism(s1, cfg, static_cast<uint8_t>(c1));
+            EvalVec ev = evaluator_->evaluate_boundary(s1, cfg, obj);
+            ev.add_step(st1, obj);
+            if (first || ev.score > best.score) {
+                best = ev;
+                first = false;
+            }
+        }
+        return {best, true};
+    }
+
+    if (need == 2u) {
+        for (int c1 = 0; c1 < NUM_CARD_TYPES; ++c1) {
+            if (s.hand_ast[c1] == 0) continue;
+            GameState s1 = s;
+            StepResult st1 = play_asterism(s1, cfg, static_cast<uint8_t>(c1));
+            for (int c2 = 0; c2 < NUM_CARD_TYPES; ++c2) {
+                if (s1.hand_ast[c2] == 0) continue;
+                GameState s2 = s1;
+                StepResult st2 = play_asterism(s2, cfg, static_cast<uint8_t>(c2));
+                EvalVec ev = evaluator_->evaluate_boundary(s2, cfg, obj);
+                ev.add_step(st2, obj);
+                ev.add_step(st1, obj);
+                if (first || ev.score > best.score) {
+                    best = ev;
+                    first = false;
+                }
+            }
+        }
+        return {best, true};
+    }
+
+    // need == 3 (orbit_len == 0)
+    for (int c1 = 0; c1 < NUM_CARD_TYPES; ++c1) {
+        if (s.hand_ast[c1] == 0) continue;
+        GameState s1 = s;
+        StepResult st1 = play_asterism(s1, cfg, static_cast<uint8_t>(c1));
+        for (int c2 = 0; c2 < NUM_CARD_TYPES; ++c2) {
+            if (s1.hand_ast[c2] == 0) continue;
+            GameState s2 = s1;
+            StepResult st2 = play_asterism(s2, cfg, static_cast<uint8_t>(c2));
+            for (int c3 = 0; c3 < NUM_CARD_TYPES; ++c3) {
+                if (s2.hand_ast[c3] == 0) continue;
+                ++ctx.nodes;
+                if (ctx.should_abort()) return {};
+                GameState s3 = s2;
+                StepResult st3 = play_asterism(s3, cfg, static_cast<uint8_t>(c3));
+                EvalVec ev = evaluator_->evaluate_boundary(s3, cfg, obj);
+                ev.add_step(st3, obj);
+                ev.add_step(st2, obj);
+                ev.add_step(st1, obj);
+                if (first || ev.score > best.score) {
+                    best = ev;
+                    first = false;
+                }
+            }
+        }
+    }
+    return {best, true};
 }
 
 ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_herald_fixed_point(
@@ -326,6 +432,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_herald_fixed_point(
     int depth,
     int stoch_depth,
     int recast_rem,
+    int shift_streak,
     bool allow_delayed_herald,
     SearchContext& ctx
 ) {
@@ -333,7 +440,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_herald_fixed_point(
         auto t = sample_3_distinct_runes(ctx.rng);
         GameState ch = s_after_pay;
         apply_herald_choice(ch, t[0]);
-        auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+        auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, shift_streak, ctx);
         res.is_exact = false;
         return res;
     }
@@ -345,7 +452,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_herald_fixed_point(
         if (r == static_cast<int>(Rune::Herald)) continue;
         GameState next = s_after_pay;
         apply_herald_choice(next, static_cast<Rune>(r));
-        auto res = search_node(next, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+        auto res = search_node(next, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, shift_streak, ctx);
         if (ctx.aborted) return {};
         child_eval[r] = res.eval;
         all_exact &= res.is_exact;
@@ -356,7 +463,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_herald_fixed_point(
     if (allow_delayed_herald && (stoch_depth + 1 < budget.max_stoch_depth)) {
         GameState next_h = s_after_pay;
         apply_herald_choice(next_h, Rune::Herald);
-        auto res_h = search_node(next_h, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+        auto res_h = search_node(next_h, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, shift_streak, ctx);
         if (ctx.aborted) return {};
         child_eval[static_cast<int>(Rune::Herald)] = res_h.eval;
         all_exact &= res_h.is_exact;
@@ -406,6 +513,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
     int depth,
     int stoch_depth,
     int recast_rem,
+    int shift_streak,
     SearchContext& ctx
 ) {
     if (ctx.should_abort()) return {};
@@ -418,7 +526,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
             ev.add_step(step, obj);
             return {ev, true};
         }
-        auto child = search_node(next, cfg, obj, budget, depth + 1, stoch_depth, recast_rem, ctx);
+        auto child = search_node(next, cfg, obj, budget, depth + 1, stoch_depth, recast_rem, 0, ctx);
         if (ctx.aborted) return {};
         child.eval.add_step(step, obj);
         return child;
@@ -432,18 +540,18 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
     switch (r) {
         case Rune::Gleam:
             apply_gleam(paid);
-            return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth, recast_rem, ctx);
+            return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth, recast_rem, shift_streak + 1, ctx);
 
         case Rune::Dim:
             apply_dim(paid);
-            return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth, recast_rem, ctx);
+            return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth, recast_rem, shift_streak - 1, ctx);
 
         case Rune::Alter: {
             int acap = taper_cap(budget.alter_cap, stoch_depth, budget.max_stoch_depth);
             if (acap <= 1) {
                 GameState ch = paid;
                 apply_alter_rng(ch, ctx.rng);
-                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                 res.is_exact = false;
                 return res;
             }
@@ -465,7 +573,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                 for (const auto& o : outcomes) {
                     GameState ch = paid;
                     ch.hand_ast = o.hand_ast;
-                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                     if (ctx.aborted) return {};
                     sum.add_weighted(res.eval, o.prob);
                     exact &= res.is_exact;
@@ -477,7 +585,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                 for (int i = 0; i < acap; ++i) {
                     GameState ch = paid;
                     apply_alter_rng(ch, ctx.rng);
-                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                     if (ctx.aborted) return {};
                     sum.add_weighted(res.eval, w);
                 }
@@ -487,7 +595,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
 
         case Rune::Herald: {
             bool allow_delay = (cost_tier == 5);
-            return eval_herald_fixed_point(paid, cfg, obj, budget, depth, stoch_depth, recast_rem, allow_delay, ctx);
+            return eval_herald_fixed_point(paid, cfg, obj, budget, depth, stoch_depth, recast_rem, shift_streak, allow_delay, ctx);
         }
 
         case Rune::Beckon: {
@@ -495,7 +603,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
             if (bcap <= 1) {
                 GameState ch = paid;
                 draw_asterisms(ch, 2, ctx.rng);
-                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                 res.is_exact = false;
                 return res;
             }
@@ -520,7 +628,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                 paid.discard_hist.fill(0);
                 uint32_t new_d = paid.total_draw();
                 if (new_d == 0) {
-                    return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                 }
                 EvalVec sum{};
                 bool exact = true;
@@ -530,7 +638,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                     GameState ch = paid;
                     --ch.draw_hist[c];
                     ++ch.hand_ast[c];
-                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                     if (ctx.aborted) return {};
                     sum.add_weighted(res.eval, p);
                     exact &= res.is_exact;
@@ -557,7 +665,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
             }
 
             if (outcomes.empty()) {
-                return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                return search_node(paid, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
             }
 
             if (static_cast<int>(outcomes.size()) <= bcap) {
@@ -569,7 +677,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                     ++ch.hand_ast[o.c1];
                     --ch.draw_hist[o.c2];
                     ++ch.hand_ast[o.c2];
-                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                     if (ctx.aborted) return {};
                     sum.add_weighted(res.eval, o.p);
                     exact &= res.is_exact;
@@ -581,7 +689,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                 for (int i = 0; i < bcap; ++i) {
                     GameState ch = paid;
                     draw_asterisms(ch, 2, ctx.rng);
-                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, 0, ctx);
                     if (ctx.aborted) return {};
                     sum.add_weighted(res.eval, w);
                 }
@@ -597,7 +705,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                 ++ch.hand_rune_5[static_cast<uint8_t>(t[0])];
                 ++ch.hand_rune_5[static_cast<uint8_t>(t[1])];
                 ++ch.hand_rune_5[static_cast<uint8_t>(t[2])];
-                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, shift_streak, ctx);
                 res.is_exact = false;
                 return res;
             }
@@ -611,7 +719,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                     ++ch.hand_rune_5[t[0]];
                     ++ch.hand_rune_5[t[1]];
                     ++ch.hand_rune_5[t[2]];
-                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, shift_streak, ctx);
                     if (ctx.aborted) return {};
                     sum.add_weighted(res.eval, w);
                     exact &= res.is_exact;
@@ -626,7 +734,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                     ++ch.hand_rune_5[static_cast<uint8_t>(t[0])];
                     ++ch.hand_rune_5[static_cast<uint8_t>(t[1])];
                     ++ch.hand_rune_5[static_cast<uint8_t>(t[2])];
-                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, ctx);
+                    auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem, shift_streak, ctx);
                     if (ctx.aborted) return {};
                     sum.add_weighted(res.eval, w);
                 }
@@ -657,7 +765,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::eval_action(
                 auto r2 = sample_2_distinct_runes(r_src);
                 ++ch.hand_rune_5[static_cast<uint8_t>(r2[0])];
                 ++ch.hand_rune_5[static_cast<uint8_t>(r2[1])];
-                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem - 1, ctx);
+                auto res = search_node(ch, cfg, obj, budget, depth + 1, stoch_depth + 1, recast_rem - 1, 0, ctx);
                 if (ctx.aborted) return {};
                 sum.add_weighted(res.eval, w);
             }
@@ -675,6 +783,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::search_node(
     int depth,
     int stoch_depth,
     int recast_rem,
+    int shift_streak,
     SearchContext& ctx
 ) {
     ++ctx.nodes;
@@ -694,36 +803,27 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::search_node(
         return {cached, cached_exact};
     }
 
-    auto acts = legal_actions(s, recast_rem, depth);
-    if (acts.empty()) {
+    // Fast path: once no Rune can ever become playable this turn, solve remaining 1..3 Asterisms in-place
+    if (s.orbit_len < 3 && !any_rune_possible_this_turn(s)) {
+        auto det = solve_deterministic_asterisms(s, cfg, obj, ctx);
+        if (ctx.aborted) return {};
+        tt_store(cs, h, det.eval, 255, 255);
+        return det;
+    }
+
+    ActionList acts = legal_actions(s, recast_rem, depth, shift_streak);
+    if (acts.count == 0) {
         EvalVec penalty;
         penalty.score = -1e18;
         return {penalty, true};
-    }
-
-    if (s.orbit_len == 2 && acts.front().type == ActionType::PlayAsterism) {
-        EvalVec best{};
-        bool first = true;
-        for (const auto& a : acts) {
-            GameState ch = s;
-            StepResult step = play_asterism(ch, cfg, a.param);
-            EvalVec ev = evaluator_->evaluate_boundary(ch, cfg, obj);
-            ev.add_step(step, obj);
-            if (first || ev.score > best.score) {
-                best = ev;
-                first = false;
-            }
-        }
-        tt_store(cs, h, best, 255, 255);
-        return {best, true};
     }
 
     EvalVec best{};
     bool first = true;
     bool all_children_exact = true;
 
-    for (const auto& a : acts) {
-        auto res = eval_action(s, a, cfg, obj, budget, depth, stoch_depth, recast_rem, ctx);
+    for (int i = 0; i < acts.count; ++i) {
+        auto res = eval_action(s, acts.items[i], cfg, obj, budget, depth, stoch_depth, recast_rem, shift_streak, ctx);
         if (ctx.aborted) return {};
         all_children_exact &= res.is_exact;
         if (first || res.eval.score > best.score) {
@@ -752,8 +852,10 @@ SearchResult ExpectimaxSolver::analyze(
         return final_res;
     }
 
-    auto acts = legal_actions(root_state, 2, 0);
-    if (acts.empty()) return final_res;
+    ActionList root_list = legal_actions(root_state, 2, 0, 0);
+    if (root_list.count == 0) return final_res;
+
+    std::vector<Action> acts(root_list.items.begin(), root_list.items.begin() + root_list.count);
 
     const auto start = std::chrono::steady_clock::now();
     SearchContext ctx;
@@ -798,7 +900,7 @@ SearchResult ExpectimaxSolver::analyze(
         bool pass_exact = true;
 
         for (const auto& a : acts) {
-            auto res = eval_action(root_state, a, cfg, obj, budget, 0, 0, budget.max_recast_depth, ctx);
+            auto res = eval_action(root_state, a, cfg, obj, budget, 0, 0, budget.max_recast_depth, 0, ctx);
             if (ctx.aborted) {
                 final_res.cancelled = (cancel_flag && cancel_flag->load(std::memory_order_relaxed));
                 break;
@@ -883,7 +985,7 @@ std::vector<ActionEval> ExpectimaxSolver::rank_herald_choices(
     for (Rune r : options) {
         GameState ch = state_after_pay;
         apply_herald_choice(ch, r);
-        auto res = search_node(ch, cfg, obj, budget, 1, 1, budget.max_recast_depth, ctx);
+        auto res = search_node(ch, cfg, obj, budget, 1, 1, budget.max_recast_depth, 0, ctx);
         if (ctx.aborted) break;
         refined.push_back({{ActionType::PlayRune0, static_cast<uint8_t>(r)}, res.eval});
     }

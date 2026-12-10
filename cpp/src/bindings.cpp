@@ -228,13 +228,16 @@ PYBIND11_MODULE(gtulu_cpp, m) {
         const std::string& policy,
         int num_threads,
         uint64_t seed,
-        bool collect_snapshots
+        bool collect_snapshots,
+        CancelToken* tok
     ) {
         py::gil_scoped_release rel;
-        return simulate_games_batch(num_games, configs, obj, opts, vn, policy, num_threads, seed, collect_snapshots);
+        return simulate_games_batch(num_games, configs, obj, opts, vn, policy, num_threads, seed,
+                                    collect_snapshots, tok ? &tok->flag : nullptr);
     }, py::arg("num_games"), py::arg("configs"), py::arg("obj"), py::arg("opts"),
        py::arg("evaluator") = nullptr, py::arg("policy") = "solver",
-       py::arg("num_threads") = 1, py::arg("seed") = 42, py::arg("collect_snapshots") = false);
+       py::arg("num_threads") = 1, py::arg("seed") = 42, py::arg("collect_snapshots") = false,
+       py::arg("cancel_token") = nullptr);
 
     m.def("generate_bellman_targets", [](
         const std::vector<BoundarySnapshot>& batch,
@@ -242,12 +245,15 @@ PYBIND11_MODULE(gtulu_cpp, m) {
         const SearchOptions& opts,
         const ValueNetEvaluator* vn,
         int num_threads,
-        uint64_t seed
+        uint64_t seed,
+        CancelToken* tok
     ) {
         py::gil_scoped_release rel;
-        return generate_bellman_targets(batch, draws_per_state, opts, vn, num_threads, seed);
+        return generate_bellman_targets(batch, draws_per_state, opts, vn, num_threads, seed,
+                                        tok ? &tok->flag : nullptr);
     }, py::arg("batch"), py::arg("draws_per_state"), py::arg("opts"),
-       py::arg("evaluator") = nullptr, py::arg("num_threads") = 1, py::arg("seed") = 42);
+       py::arg("evaluator") = nullptr, py::arg("num_threads") = 1, py::arg("seed") = 42,
+       py::arg("cancel_token") = nullptr);
 
     m.def("engine_build_info", []() {
         py::dict d;

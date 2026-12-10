@@ -66,6 +66,7 @@ class TrainingProcessManager:
         self._last_exit_code: int | None = None
         self._active_config: dict = {}
         self._started_at: float | None = None
+        self._stop_requested = False
         self._prev_cpu_times: tuple[int, int, int] | None = None
 
     def is_running(self) -> bool:
@@ -187,6 +188,7 @@ class TrainingProcessManager:
             self._errors.clear()
             self._logs.clear()
             self._started_at = time.time()
+            self._stop_requested = False
             self._active_config = {
                 "until": until or "Single Round",
                 "games": int(games),
@@ -215,6 +217,7 @@ class TrainingProcessManager:
             code = proc.wait()
             with self._lock:
                 self._last_exit_code = code
+                self._stop_requested = False
                 if code != 0:
                     self._error_count += 1
                     self._errors.append(f"Process exited with non-zero code={code}")
@@ -227,6 +230,10 @@ class TrainingProcessManager:
         if cmd not in ("stop", "skip_break"):
             raise ValueError("Unsupported training command")
         atomic_write_text(self.control_file, json.dumps({"cmd": cmd}))
+        if cmd == "stop":
+            with self._lock:
+                self._stop_requested = True
+                self._logs.append("[Hub] Stop Safely requested — cancelling active batch cleanly...")
 
     def status(self) -> dict:
         with self._lock:
@@ -238,6 +245,7 @@ class TrainingProcessManager:
             err_count = self._error_count
             recent_errors = list(self._errors)
             elapsed_sec = int(time.time() - self._started_at) if (running and self._started_at) else 0
+            stop_requested = self._stop_requested and running
 
         meta = {"state": "idle"}
         if self.status_file.exists():
@@ -255,6 +263,7 @@ class TrainingProcessManager:
 
         return {
             "running": running,
+            "stop_requested": stop_requested,
             "exit_code": exit_code,
             "config": cfg,
             "meta": meta,

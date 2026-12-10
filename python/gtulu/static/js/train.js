@@ -86,6 +86,13 @@ async function startTraining() {
 }
 
 async function sendTrainCmd(cmd) {
+  if (cmd === 'stop') {
+    const btn = document.getElementById('trStopBtn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Stopping...';
+    }
+  }
   await api('/api/train/command', { cmd });
   pollTrainingStatus();
 }
@@ -113,6 +120,11 @@ async function pollTrainingStatus() {
 
   const logs = st.logs || [];
   if (!running) {
+    const stopBtn = document.getElementById('trStopBtn');
+    if (stopBtn) {
+      stopBtn.disabled = false;
+      stopBtn.innerHTML = `${iconHtml('stop')} Stop Safely`;
+    }
     if (logs.length) {
       document.getElementById('trShowLastLogBtn').style.display = 'inline-block';
       renderColoredLogs(document.getElementById('trLastConsole'), logs);
@@ -131,13 +143,22 @@ async function pollTrainingStatus() {
 
   // Top floating pill
   const isBreak = m.phase === 'breaking';
-  document.getElementById('trLiveBadge').textContent = isBreak ? '⏸ COOLING BREAK' : '● TRAINING';
-  document.getElementById('trLiveBadge').className = 'badge ' + (isBreak ? 'warn' : 'live');
-  document.getElementById('trLivePhaseText').textContent = isBreak
-      ? `Cooling Break (${m.break_remaining_sec || 0}s left)`
-      : `Round ${m.round || 1} • ${m.phase || 'active'}${m.turn ? ' (Turn ' + m.turn + '/6)' : ''}`;
+  const stopping = !!st.stop_requested;
+  const badge = document.getElementById('trLiveBadge');
+  badge.textContent = stopping ? '⏸ STOPPING...' : (isBreak ? '⏸ COOLING BREAK' : '● TRAINING');
+  badge.className = 'badge ' + ((isBreak || stopping) ? 'warn' : 'live');
+  document.getElementById('trLivePhaseText').textContent = stopping
+      ? 'Cancelling active solver batch safely...'
+      : (isBreak
+          ? `Cooling Break (${m.break_remaining_sec || 0}s left)`
+          : `Round ${m.round || 1} • ${m.phase || 'active'}${m.turn ? ' (Turn ' + m.turn + '/6)' : ''}`);
   document.getElementById('trElapsedText').textContent = `Elapsed ${formatSec(met.elapsed_sec)}`;
-  document.getElementById('trSkipBtn').disabled = !isBreak;
+  document.getElementById('trSkipBtn').disabled = !isBreak || stopping;
+  const stopBtn = document.getElementById('trStopBtn');
+  if (stopBtn) {
+    stopBtn.disabled = stopping;
+    stopBtn.innerHTML = stopping ? 'Stopping...' : `${iconHtml('stop')} Stop Safely`;
+  }
   applyBgRenderState();
 
   // Bottom-Left: Config Summary

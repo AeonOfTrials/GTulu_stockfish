@@ -4,14 +4,42 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <system_error>
 #include <stdexcept>
+#include <system_error>
 
 namespace gtulu {
 
 namespace {
-constexpr uint32_t VN_MAGIC = 0x314E5654u; // "TVN1"
+constexpr uint32_t VN_MAGIC = 0x324E5654u; // "TVN2" (v0.2.5+ draw-pile & Z5-invariant features)
+
+double set_mono_prob(const std::array<float, NUM_CARD_TYPES>& pool, float total_cards, int st) {
+    if (total_cards < 4.0f) return 0.10;
+    double n = static_cast<double>(total_cards);
+    double cs = 0.0;
+    for (int b = 0; b < NUM_BRILLIANCE; ++b) {
+        cs += static_cast<double>(pool[st * 5 + b]);
+    }
+    double denom = n * (n - 1.0) * (n - 2.0) * (n - 3.0) / 24.0;
+    if (denom <= 0.0) return 0.10;
+    double c3 = (cs >= 3.0) ? (cs * (cs - 1.0) * (cs - 2.0) / 6.0) * std::max(0.0, n - cs) : 0.0;
+    double c4 = (cs >= 4.0) ? (cs * (cs - 1.0) * (cs - 2.0) * (cs - 3.0) / 24.0) : 0.0;
+    return std::clamp((c3 + c4) / denom, 0.0, 1.0);
 }
+
+float set_z5_cluster(const std::array<float, NUM_CARD_TYPES>& pool, float scale, int st) {
+    double same_triples = 0.0;
+    double consec_triples = 0.0;
+    for (int b = 0; b < NUM_BRILLIANCE; ++b) {
+        double c0 = static_cast<double>(pool[st * 5 + b]) * scale;
+        double c1 = static_cast<double>(pool[st * 5 + ((b + 1) % 5)]) * scale;
+        double c2 = static_cast<double>(pool[st * 5 + ((b + 2) % 5)]) * scale;
+        if (c0 >= 3.0) same_triples += c0 * (c0 - 1.0) * (c0 - 2.0) / 6.0;
+        consec_triples += c0 * c1 * c2;
+    }
+    return static_cast<float>(std::min(2.0, (same_triples * 0.20) + (consec_triples / 135.0)));
+}
+
+} // namespace
 
 std::array<float, VN_OUT_DIM> TinyMLP::forward(const std::array<float, VN_IN_DIM>& x) const {
     std::array<float, VN_H1_DIM> h1{};
@@ -56,11 +84,23 @@ BoundaryFeatures extract_boundary_features(
     const int max_t = std::clamp(static_cast<int>(obj.horizon_turns), 1, 6);
     const int rem_turns = std::clamp((max_t + 1) - static_cast<int>(s.turn), 0, 6);
 
-    // 0..5: remaining turns fraction + one-hot for rem_turns in 1..5
+    // 0: remaining turns fraction
     x[0] = static_cast<float>(rem_turns) / 6.0f;
-    if (rem_turns >= 1 && rem_turns <= 5) {
-        x[rem_turns] = 1.0f; // indices 1..5
+
+    // 1..5: EM / E2 staircase affordability thresholds (next-turn Rune budget)
+    const int em = static_cast<int>(s.etched_memory);
+    const int first_thresh = s.has_e2 ? 3 : 5;
+    const int second_thresh = s.has_e2 ? 8 : 10;
+    const int third_thresh = s.has_e2 ? 13 : 15;
+    float eff_runes_next = 0.0f;
+    if (em >= first_thresh) {
+        eff_runes_next = 1.0f + std::max(0.0f, static_cast<float>(em - (s.has_e2 ? 3.5 : 5.0)) / 5.0f);
     }
+    x[1] = std::min(1.0f, eff_runes_next / 4.0f);
+    x[2] = (em >= first_thresh) ? 1.0f : 0.0f;
+    x[3] = (em >= second_thresh) ? 1.0f : 0.0f;
+    x[4] = (em >= third_thresh) ? 1.0f : 0.0f;
+    x[5] = (em >= 1 && em < first_thresh && rem_turns > 1) ? 1.0f : 0.0f;
 
     // 6..12: EM, cap, E2, Buff, tau, delta
     x[6] = static_cast<float>(s.etched_memory) / 65.0f;
@@ -71,11 +111,13 @@ BoundaryFeatures extract_boundary_features(
     x[11] = static_cast<float>(std::log1p(std::max(0.0, cfg.tau_from_pips(s.tentacle_pips))));
     x[12] = std::min(1.0f, static_cast<float>(cfg.delta_per_pip() * 50.0));
 
-    // Deck histograms (draw + discard)
-    uint32_t draw_sz = s.total_draw();
-    uint32_t disc_sz = s.total_discard();
+    // Deck histograms (next-turn draw pool vs total remaining deck)
+    const uint32_t draw_sz = s.total_draw();
+    const uint32_t disc_sz = s.total_discard();
     std::array<float, NUM_CARD_TYPES> up{};
+    std::array<float, NUM_CARD_TYPES> next_pool{};
     std::array<float, NUM_CARD_TYPES> tot{};
+    float next_total = 0.0f;
 
     for (int c = 0; c < NUM_CARD_TYPES; ++c) {
         tot[c] = static_cast<float>(s.draw_hist[c] + s.discard_hist[c]);
@@ -83,15 +125,19 @@ BoundaryFeatures extract_boundary_features(
 
     if (draw_sz >= 4) {
         for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            up[c] = 4.0f * static_cast<float>(s.draw_hist[c]) / static_cast<float>(draw_sz);
+            next_pool[c] = static_cast<float>(s.draw_hist[c]);
+            up[c] = 4.0f * next_pool[c] / static_cast<float>(draw_sz);
+            next_total += next_pool[c];
         }
     } else if (draw_sz + disc_sz > 0) {
-        float need_after = static_cast<float>(4 - draw_sz);
+        const float need_after = static_cast<float>(4 - draw_sz);
         for (int c = 0; c < NUM_CARD_TYPES; ++c) {
-            float from_disc = (disc_sz > 0)
+            const float from_disc = (disc_sz > 0)
                 ? (need_after * static_cast<float>(s.discard_hist[c]) / static_cast<float>(disc_sz))
                 : 0.0f;
             up[c] = static_cast<float>(s.draw_hist[c]) + from_disc;
+            next_pool[c] = tot[c];
+            next_total += next_pool[c];
         }
     }
 
@@ -119,32 +165,44 @@ BoundaryFeatures extract_boundary_features(
     x[19] = tot_set[1] / tot_sum;
     x[20] = tot_set[2] / tot_sum;
 
-    // 21..23: clustering (triple / pair / consecutive synergy in total deck)
+    // 21..26: Next-turn exact hypergeometric Set probabilities & Z5-invariant clustering in draw_hist
+    x[21] = static_cast<float>(set_mono_prob(next_pool, next_total, 0));
+    x[22] = static_cast<float>(set_mono_prob(next_pool, next_total, 2));
+    x[23] = static_cast<float>(set_mono_prob(next_pool, next_total, 1));
+
+    const float next_scale = (next_total > 0.0f) ? (45.0f / std::max(4.0f, next_total)) : 1.0f;
+    x[24] = set_z5_cluster(next_pool, next_scale, 0); // Antares next-turn Brilliance synergy
+    x[25] = set_z5_cluster(next_pool, next_scale, 2); // Pleiades next-turn Brilliance synergy
+
+    double next_cross_same = 0.0;
+    double next_cross_consec = 0.0;
+    for (int b = 0; b < 5; ++b) {
+        const double b0 = static_cast<double>(next_pool[b] + next_pool[5 + b] + next_pool[10 + b]) * next_scale;
+        const double b1 = static_cast<double>(next_pool[(b + 1) % 5] + next_pool[5 + (b + 1) % 5] + next_pool[10 + (b + 1) % 5]) * next_scale;
+        const double b2 = static_cast<double>(next_pool[(b + 2) % 5] + next_pool[5 + (b + 2) % 5] + next_pool[10 + (b + 2) % 5]) * next_scale;
+        if (b0 >= 3.0) next_cross_same += b0 * (b0 - 1.0) * (b0 - 2.0) / 6.0;
+        next_cross_consec += b0 * b1 * b2;
+    }
+    x[26] = static_cast<float>(std::min(2.0, (next_cross_same / 420.0) + (next_cross_consec / 3645.0)));
+
+    // 27..28: Total remaining deck Z5-invariant same-Brilliance & consecutive clustering
     double tot_triples = 0.0;
-    double tot_pairs = 0.0;
     double tot_consec = 0.0;
+    const float tot_scale = 45.0f / tot_sum;
     for (int st = 0; st < 3; ++st) {
         for (int b = 0; b < 5; ++b) {
-            double c = tot[st * 5 + b];
+            const double c = static_cast<double>(tot[st * 5 + b]) * tot_scale;
             if (c >= 3.0) tot_triples += c * (c - 1.0) * (c - 2.0) / 6.0;
-            if (c >= 2.0) tot_pairs += c * (c - 1.0) / 2.0;
-            double c1 = tot[st * 5 + ((b + 1) % 5)];
-            double c2 = tot[st * 5 + ((b + 2) % 5)];
+            const double c1 = static_cast<double>(tot[st * 5 + ((b + 1) % 5)]) * tot_scale;
+            const double c2 = static_cast<double>(tot[st * 5 + ((b + 2) % 5)]) * tot_scale;
             tot_consec += c * c1 * c2;
         }
     }
-    x[21] = static_cast<float>(std::min(2.0, tot_triples / 15.0));
-    x[22] = static_cast<float>(std::min(2.0, tot_pairs / 45.0));
-    x[23] = static_cast<float>(std::min(2.0, tot_consec / (15.0 * 27.0)));
+    x[27] = static_cast<float>(std::min(2.0, tot_triples / 15.0));
+    x[28] = static_cast<float>(std::min(2.0, tot_consec / (15.0 * 27.0)));
 
-    // 24..28: permanent Brilliance I..V balance
-    for (int b = 0; b < 5; ++b) {
-        float bs = tot[b] + tot[5 + b] + tot[10 + b];
-        x[24 + b] = bs / tot_sum;
-    }
-
-    // 29..31: objective hints
-    x[29] = (obj.w_hits > obj.w_dmg * 100.0) ? 1.0f : 0.0f;
+    // 29..31: continuous objective conditioning
+    x[29] = static_cast<float>(std::min(1.0, std::log1p(std::max(0.0, obj.w_hits / std::max(1e-9, obj.w_dmg))) / 15.0));
     x[30] = (obj.w_shield > 0.0) ? 1.0f : 0.0f;
     x[31] = (obj.w_atk_red > 0.0) ? 1.0f : 0.0f;
 

@@ -3,6 +3,7 @@
 #include "search.hpp"
 #include "value_net.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -53,7 +54,8 @@ SimCampaignResult simulate_games_batch(
     const std::string& policy,
     int num_threads,
     uint64_t seed,
-    bool collect_snapshots
+    bool collect_snapshots,
+    std::atomic<bool>* cancel_flag = nullptr
 );
 
 // Computes Bellman targets for Turn t boundary snapshots using ExpectimaxSolver + ValueNet(t+1)
@@ -63,7 +65,8 @@ std::vector<BellmanSample> generate_bellman_targets(
     const SearchOptions& opts,
     const ValueNetEvaluator* evaluator,
     int num_threads,
-    uint64_t seed
+    uint64_t seed,
+    std::atomic<bool>* cancel_flag = nullptr
 );
 
 } // namespace gtulu

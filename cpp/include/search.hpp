@@ -4,6 +4,7 @@
 #include "rules.hpp"
 #include "state.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -85,6 +86,12 @@ public:
     );
 
 private:
+    struct ActionList {
+        std::array<Action, 29> items{};
+        int count = 0;
+        void push(Action a) { items[count++] = a; }
+    };
+
     struct TTEntry {
         uint64_t hash = 0;
         GameState state{};
@@ -106,7 +113,7 @@ private:
         int max_stoch_depth = 2;
     };
 
-struct SearchContext {
+    struct SearchContext {
         std::chrono::steady_clock::time_point start_time;
         std::chrono::steady_clock::time_point deadline;
         bool check_deadline = false;
@@ -148,7 +155,14 @@ struct SearchContext {
     bool tt_lookup(const GameState& s, uint64_t h, uint8_t req_quality, uint8_t rem_tag, EvalVec& out, bool& exact_out);
     void tt_store(const GameState& s, uint64_t h, const EvalVec& val, uint8_t quality, uint8_t rem_tag);
 
-    std::vector<Action> legal_actions(const GameState& s, int recast_rem, int depth) const;
+    ActionList legal_actions(const GameState& s, int recast_rem, int depth, int shift_streak = 0) const;
+
+    NodeResult solve_deterministic_asterisms(
+        const GameState& s,
+        const Config& cfg,
+        const ObjectiveSpec& obj,
+        SearchContext& ctx
+    ) const;
 
     NodeResult eval_action(
         const GameState& s,
@@ -159,6 +173,7 @@ struct SearchContext {
         int depth,
         int stoch_depth,
         int recast_rem,
+        int shift_streak,
         SearchContext& ctx
     );
 
@@ -170,6 +185,7 @@ struct SearchContext {
         int depth,
         int stoch_depth,
         int recast_rem,
+        int shift_streak,
         SearchContext& ctx
     );
 
@@ -181,6 +197,7 @@ struct SearchContext {
         int depth,
         int stoch_depth,
         int recast_rem,
+        int shift_streak,
         bool allow_delayed_herald,
         SearchContext& ctx
     );

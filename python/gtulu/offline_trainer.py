@@ -50,15 +50,17 @@ def _write_status(status_file: Path | None, payload: dict) -> None:
         pass
 
 
-def _read_control_cmd(control_file: Path | None) -> str | None:
+def _read_control_cmd(control_file: Path | None, *, clear_stop: bool = False) -> str | None:
     if control_file is None or not control_file.exists():
         return None
     try:
         data = json.loads(control_file.read_text(encoding="utf-8"))
         cmd = data.get("cmd")
         if cmd:
-            atomic_write_text(control_file, "{}")
-            return str(cmd).strip().lower()
+            norm = str(cmd).strip().lower()
+            if clear_stop or norm not in ("stop", "quit", "q"):
+                atomic_write_text(control_file, "{}")
+            return norm
     except Exception:
         pass
     return None
@@ -89,10 +91,11 @@ def _init_mlp_params(seed: int = 42) -> dict[str, np.ndarray]:
 def _fit_mlp_adam(
     X: np.ndarray,
     Y: np.ndarray,
-    epochs: int = 180,
+        epochs: int = 200,
     batch_size: int = 256,
     lr: float = 2e-3,
-    l2: float = 1e-4,
+        l2: float = 2e-3,
+        l2_head: float = 1e-2,
     seed: int = 42,
 ) -> tuple[g.TinyMLP, float]:
     params = _init_mlp_params(seed)
@@ -100,15 +103,41 @@ def _fit_mlp_adam(
     m = {k: np.zeros_like(params[k]) for k in keys}
     v = {k: np.zeros_like(params[k]) for k in keys}
     rng = np.random.default_rng(seed)
-    n = X.shape[0]
+    n_total = X.shape[0]
+
+    if n_total >= 40:
+        perm0 = rng.permutation(n_total)
+        n_val = max(8, int(0.15 * n_total))
+        val_idx = perm0[:n_val]
+        tr_idx = perm0[n_val:]
+    else:
+        tr_idx = np.arange(n_total)
+        val_idx = tr_idx
+
+    X_tr, Y_tr = X[tr_idx], Y[tr_idx]
+    X_val, Y_val = X[val_idx], Y[val_idx]
+    n_tr = X_tr.shape[0]
+    head_w = np.array([10.0, 0.1, 0.05, 0.05], dtype=np.float32)
+
+    best_val = float("inf")
+    best_params = {k: params[k].copy() for k in keys}
+    stale_epochs = 0
     step = 0
 
-    for _ in range(epochs):
-        perm = rng.permutation(n)
-        for start in range(0, n, batch_size):
+    def _loss_dmg_unbiased(pred_mat: np.ndarray, target_mat: np.ndarray) -> float:
+        p0 = np.clip(pred_mat[:, 0], -1.5, 1.5)
+        r0 = np.exp(target_mat[:, 0])
+        err0 = np.exp(p0) - r0
+        err_aux = np.clip(pred_mat[:, 1:] - target_mat[:, 1:], -2.5, 2.5)
+        return float(np.mean(head_w[0] * (err0 * err0)) + np.mean((err_aux * err_aux) * head_w[1:]))
+
+    for ep in range(epochs):
+        cur_lr = lr * (0.1 + 0.9 * 0.5 * (1.0 + float(np.cos(np.pi * ep / max(1, epochs)))))
+        perm = rng.permutation(n_tr)
+        for start in range(0, n_tr, batch_size):
             idx = perm[start : start + batch_size]
-            xb = X[idx]
-            yb = Y[idx]
+            xb = X_tr[idx]
+            yb = Y_tr[idx]
             bs = float(len(idx))
 
             z1 = xb @ params["w1"] + params["b1"]
@@ -117,12 +146,19 @@ def _fit_mlp_adam(
             h2 = np.maximum(0.0, z2)
             pred = h2 @ params["w3"] + params["b3"]
 
-            diff = np.clip(pred - yb, -2.5, 2.5)
-            d_pred = (2.0 / (bs * 4.0)) * diff
+            p0 = np.clip(pred[:, 0], -1.5, 1.5)
+            ep0 = np.exp(p0)
+            r0 = np.exp(yb[:, 0])
+            in_bounds = (pred[:, 0] >= -1.5) & (pred[:, 0] <= 1.5)
+            g0 = np.where(in_bounds, np.clip(ep0 - r0, -1.0, 1.0) * ep0, np.clip(pred[:, 0] - yb[:, 0], -2.5, 2.5))
+
+            d_pred = np.empty_like(pred)
+            d_pred[:, 0] = (2.0 / bs) * head_w[0] * g0
+            d_pred[:, 1:] = (2.0 / bs) * head_w[1:] * np.clip(pred[:, 1:] - yb[:, 1:], -2.5, 2.5)
 
             grads = {
-                "w3": h2.T @ d_pred + l2 * params["w3"],
-                "b3": d_pred.sum(axis=0),
+                "w3": h2.T @ d_pred + l2_head * params["w3"],
+                "b3": d_pred.sum(axis=0) + 0.1 * l2_head * params["b3"],
             }
             dh2 = d_pred @ params["w3"].T
             dz2 = dh2 * (z2 > 0.0)
@@ -142,8 +178,23 @@ def _fit_mlp_adam(
                 v[k] = 0.999 * v[k] + 0.001 * (g_k * g_k)
                 m_hat = m[k] / b1_corr
                 v_hat = v[k] / b2_corr
-                params[k] -= lr * m_hat / (np.sqrt(v_hat) + 1e-8)
+                params[k] -= cur_lr * m_hat / (np.sqrt(v_hat) + 1e-8)
 
+        if (ep + 1) % 5 == 0 or ep == epochs - 1:
+            vh1 = np.maximum(0.0, X_val @ params["w1"] + params["b1"])
+            vh2 = np.maximum(0.0, vh1 @ params["w2"] + params["b2"])
+            vpred = vh2 @ params["w3"] + params["b3"]
+            val_loss = _loss_dmg_unbiased(vpred, Y_val)
+            if val_loss < best_val - 1e-5:
+                best_val = val_loss
+                best_params = {k: params[k].copy() for k in keys}
+                stale_epochs = 0
+            else:
+                stale_epochs += 5
+                if stale_epochs >= 30 and ep >= 35:
+                    break
+
+    params = best_params
     h1 = np.maximum(0.0, X @ params["w1"] + params["b1"])
     h2 = np.maximum(0.0, h1 @ params["w2"] + params["b2"])
     pred_all = h2 @ params["w3"] + params["b3"]
@@ -166,8 +217,9 @@ def _random_diverse_configs(count: int, seed: int = 123) -> list[g.Config]:
         c = g.Config()
         c.atk = rng.choice([194.0, 220.0, 260.0, 320.0])
         c.def_stat = rng.choice([108.0, 125.0, 150.0])
-        c.init_base_tentacle_dmg = rng.choice([0.0, 0.0, 40.0, 100.0, 200.0])
-        c.tentacle_dmg_bonus_pct = rng.choice([0.0, 0.25, 0.50, 1.0])
+        c.init_base_tentacle_dmg = rng.choice([0.0, 0.0, 0.0, 40.0, 100.0, 200.0])
+        c.tentacle_dmg_bonus_pct = 0.0 if c.init_base_tentacle_dmg == 0.0 and rng.random() < 0.5 else rng.choice(
+            [0.0, 0.25, 0.50, 1.0])
         c.has_mirror = rng.choice([False, True])
         max_em = 65 if c.has_mirror else 50
         c.initial_etched_memory = rng.randint(0, max_em)
@@ -204,6 +256,7 @@ def run_benchmark_snapshot(
     include_baselines: bool = False,
         seed: int = BENCHMARK_SEED,
         only_missing_baselines: bool = False,
+        cancel_token: g.CancelToken | None = None,
 ) -> list[dict]:
     cfg = g.Config()
     cfg.initial_etched_memory = 25
@@ -211,7 +264,7 @@ def run_benchmark_snapshot(
     obj = make_objective("dmg")
     opts = g.SearchOptions()
     opts.max_pass = 2
-    opts.time_limit_ms = 100
+    opts.time_limit_ms = 250
     opts.recast_root_samples = 24
     opts.recast_deep_samples = 8
     opts.process_priority = priority
@@ -226,6 +279,8 @@ def run_benchmark_snapshot(
 
     summaries = []
     for label, ev in targets:
+        if cancel_token is not None and cancel_token.is_cancelled():
+            break
         policy = "greedy" if label == "greedy" else "solver"
         res = g.simulate_games_batch(
             num_games=num_games,
@@ -237,7 +292,10 @@ def run_benchmark_snapshot(
             num_threads=threads,
             seed=seed,
             collect_snapshots=False,
+            cancel_token=cancel_token,
         )
+        if cancel_token is not None and cancel_token.is_cancelled():
+            break
         dmgs = sorted(x.total_dmg for x in res.games)
         hits = [x.total_hits for x in res.games]
         forb = [x.forbidden_count for x in res.games]
@@ -287,6 +345,7 @@ def run_backward_training(
     verbose: bool = True,
     stop_checker=None,
     status_updater=None,
+        cancel_token: g.CancelToken | None = None,
 ) -> g.ValueNetEvaluator:
     g.set_process_priority(priority)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -324,7 +383,12 @@ def run_backward_training(
         num_threads=threads,
         seed=seed,
         collect_snapshots=True,
+        cancel_token=cancel_token,
     )
+    if (cancel_token is not None and cancel_token.is_cancelled()) or (stop_checker is not None and stop_checker()):
+        if verbose:
+            print(f"[Offline R{round_num}] Stop hit during trajectory simulation; exiting cleanly.", flush=True)
+        return vn
     if verbose:
         print(
             f"[Offline R{round_num}] Trajectories done in {time.perf_counter() - t_sim:.2f}s | "
@@ -345,7 +409,7 @@ def run_backward_training(
 
     rng = random.Random(seed + 999)
     for t in range(6, 0, -1):
-        if stop_checker is not None and stop_checker():
+        if (cancel_token is not None and cancel_token.is_cancelled()) or (stop_checker is not None and stop_checker()):
             if verbose:
                 print(f"[Offline R{round_num}] Deadline/stop hit before Turn {t}; saving progress cleanly.", flush=True)
             break
@@ -356,17 +420,20 @@ def run_backward_training(
         pool = by_turn[t]
         if not pool:
             continue
+
+        # Turn 1 (rem=6) is never queried inside 1-6T search; keep a light batch to satisfy has_turn_net(1)
+        target_samples = min(samples_per_turn, max(8, samples_per_turn // 8)) if t == 1 else samples_per_turn
         batch = pool[:]
-        while len(batch) < samples_per_turn:
+        while len(batch) < target_samples:
             base_snap = rng.choice(pool)
             perturbed = g.BoundarySnapshot()
             st = base_snap.state.copy()
             st.etched_memory = rng.randint(0, int(st.max_etched_memory))
             perturbed.state = st
             perturbed.cfg = base_snap.cfg
-            perturbed.obj = rng.choice([obj_dmg, obj_dmg, make_objective("hits")])
+            perturbed.obj = obj_dmg
             batch.append(perturbed)
-        batch = batch[:samples_per_turn]
+        batch = batch[:target_samples]
 
         t0 = time.perf_counter()
         samples = g.generate_bellman_targets(
@@ -376,15 +443,23 @@ def run_backward_training(
             evaluator=vn,
             num_threads=threads,
             seed=seed + t * 101 + round_num * 997,
+            cancel_token=cancel_token,
         )
+        if cancel_token is not None and cancel_token.is_cancelled():
+            if verbose:
+                print(f"[Offline R{round_num}] Stop hit during Turn {t} Bellman generation; discarding partial turn.",
+                      flush=True)
+            break
+
         t_gen = time.perf_counter() - t0
         X_new = np.array([s.features for s in samples], dtype=np.float32)
         Y_new = np.array([s.targets for s in samples], dtype=np.float32)
         mean_true_dmg = float(np.mean([s.true_total_dmg for s in samples]))
         mean_true_hits = float(np.mean([s.true_total_hits for s in samples]))
 
-        X_all, Y_all = _merge_replay_buffer(ckpt_dir / f"ckpt_turn{t}.npz", X_new, Y_new, replay_cap=replay_cap)
-        net, rmse_log = _fit_mlp_adam(X_all, Y_all, epochs=180, seed=seed + t + round_num)
+        turn_cap = max(replay_cap, 12000) if t == 6 else min(replay_cap, max(target_samples * 5, 1500))
+        X_all, Y_all = _merge_replay_buffer(ckpt_dir / f"ckpt_turn{t}.npz", X_new, Y_new, replay_cap=turn_cap)
+        net, rmse_log = _fit_mlp_adam(X_all, Y_all, epochs=200, seed=seed + t + round_num)
         vn.set_turn_net(t, net)
         _save_model(vn, output_model)
 
@@ -419,6 +494,7 @@ def populate_opening_book(
     model_path: Path = VALUE_MODEL_PATH,
     seed: int = 777,
     stop_checker=None,
+        cancel_token: g.CancelToken | None = None,
 ) -> int:
     g.set_process_priority(priority)
     vn = g.ValueNetEvaluator()
@@ -451,12 +527,16 @@ def populate_opening_book(
     t0 = time.perf_counter()
     for idx, cfg in enumerate(configs):
         for h in range(hands_per_config):
-            if stop_checker is not None and stop_checker():
+            if (cancel_token is not None and cancel_token.is_cancelled()) or (
+                    stop_checker is not None and stop_checker()):
                 print(f"[OpeningBook] Stopped cleanly after {written} cached hands.", flush=True)
                 return written
             s = g.create_initial_state(cfg)
             g.start_turn_rng(s, seed + idx * 10000 + h)
-            res = solver.analyze(s, cfg, obj, opts)
+            res = solver.analyze(s, cfg, obj, opts, cancel_token)
+            if res.cancelled or (cancel_token is not None and cancel_token.is_cancelled()):
+                print(f"[OpeningBook] Stopped cleanly after {written} cached hands.", flush=True)
+                return written
             cache.store(s, cfg, obj, res)
             written += 1
             if written % 40 == 0 or written == total:
@@ -576,11 +656,14 @@ def run_overnight_campaign(
     round_num = int(summary["counts"]["max_round"])
 
     stop_requested = False
+    cancel_token = g.CancelToken()
+    watcher_done = threading.Event()
 
     def _sigint_handler(_sig, _frame):
         nonlocal stop_requested
         stop_requested = True
-        print("\n[Signal] Graceful stop requested — finishing current short step and saving...", flush=True)
+        cancel_token.cancel()
+        print("\n[Signal] Graceful stop requested — cancelling active solver batch...", flush=True)
 
     is_main = threading.current_thread() is threading.main_thread()
     prev_handler = signal.getsignal(signal.SIGINT) if is_main else None
@@ -592,14 +675,25 @@ def run_overnight_campaign(
 
     def should_stop() -> bool:
         nonlocal stop_requested
-        if stop_requested:
+        if stop_requested or cancel_token.is_cancelled():
+            stop_requested = True
             return True
         if _read_control_cmd(control_file) in ("stop", "quit", "q"):
             stop_requested = True
+            cancel_token.cancel()
             return True
         if deadline_dt is not None and datetime.now() >= deadline_dt:
+            cancel_token.cancel()
             return True
         return False
+
+    def _watch_stop() -> None:
+        while not watcher_done.wait(0.25):
+            if should_stop():
+                break
+
+    watcher = threading.Thread(target=_watch_stop, daemon=True)
+    watcher.start()
 
     def update_status(**kw) -> None:
         payload = {
@@ -644,6 +738,7 @@ def run_overnight_campaign(
                 verbose=True,
                 stop_checker=should_stop,
                 status_updater=update_status,
+                cancel_token=cancel_token,
             )
 
             if not should_stop() and opening_hands_per_round > 0:
@@ -656,6 +751,7 @@ def run_overnight_campaign(
                     model_path=model_path,
                     seed=777 + round_num * 313,
                     stop_checker=should_stop,
+                    cancel_token=cancel_token,
                 )
 
             if not should_stop():
@@ -670,6 +766,7 @@ def run_overnight_campaign(
                     include_baselines=True,
                     only_missing_baselines=True,
                     seed=BENCHMARK_SEED,
+                    cancel_token=cancel_token,
                 )
                 for b in bench:
                     print(
@@ -678,8 +775,11 @@ def run_overnight_campaign(
                         flush=True,
                     )
 
+            if should_stop():
+                break
+
             rounds_completed += 1
-            if deadline_dt is None or should_stop():
+            if deadline_dt is None:
                 break
 
             elapsed_since_break_min = (time.monotonic() - last_break_m) / 60.0
@@ -694,6 +794,9 @@ def run_overnight_campaign(
                 if action == "stop":
                     break
     finally:
+        watcher_done.set()
+        watcher.join(timeout=1.0)
+        _read_control_cmd(control_file, clear_stop=True)
         _write_status(status_file, {"state": "idle", "rounds_completed": rounds_completed})
         if is_main and prev_handler is not None:
             try:
