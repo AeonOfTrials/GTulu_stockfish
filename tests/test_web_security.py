@@ -191,3 +191,11 @@ def test_rejected_post_body_is_read_before_the_connection_closes(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_static_scripts_are_served_as_javascript_modules_need(app):
+    for path in ("/static/js/ui.js", "/static/vendor/htm-preact.js", "/static/css/app.css"):
+        st, h, body = call(app, "GET", path)
+        assert st == 200 and body, path
+        want = "text/css" if path.endswith(".css") else "text/javascript"
+        assert h.get("Content-Type", "").startswith(want), (path, h.get("Content-Type"))

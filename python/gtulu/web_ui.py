@@ -23,6 +23,15 @@ from gtulu.training_manager import TrainingProcessManager
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ICON_EXTS = (".svg", ".png", ".webp", ".ico")
 
+# Browsers refuse ES-module scripts that are not served as JavaScript, and on Windows mimetypes reads the registry,
+# which can say anything about .js: so the types of our own static files are fixed here.
+STATIC_TYPES = {
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8", ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon",
+    ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+}
+
 MAX_BODY_BYTES = 48 * 1024 * 1024  # a 25 MB wallpaper upload is ~34 MB as base64 JSON
 MAX_DRAIN_BYTES = 1024 * 1024      # a rejected POST's body is read (and dropped) up to this size, see _drain_body
 
@@ -214,7 +223,7 @@ def make_handler(
                 rel = urllib.parse.unquote(path[len("/static/"):]).lstrip("/")
                 target = (static_root / rel).resolve()
                 if target.is_relative_to(static_root) and target.is_file():
-                    ctype, _ = mimetypes.guess_type(str(target))
+                    ctype = STATIC_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0]
                     self._send_bytes(HTTPStatus.OK, target.read_bytes(), ctype or "application/octet-stream")
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Static file not found"})
