@@ -9,27 +9,13 @@ import traceback
 from pathlib import Path
 
 import gtulu as g
+from gtulu.lines import ranked_to_dicts
 from gtulu.config import DEFAULT_COMBAT, KNOWLEDGE_DB_PATH, VALUE_MODEL_PATH, KnowledgeCache, make_objective
 from gtulu.parser import parse_action_code, state_to_dict
 
 
 def _res_to_ranked(res: g.SearchResult) -> list[dict]:
-    return [
-        {
-            "action": ae.action.to_string(),
-            "score": ae.eval.score,
-            "total_dmg": ae.eval.total_dmg,
-            "turn_dmg": ae.eval.turn_dmg,
-            "turn_hits": ae.eval.turn_hits,
-            "total_hits": ae.eval.total_hits,
-            "prob_15_hits": ae.eval.prob_15_hits,
-            "prob_12plus_hits": ae.eval.prob_12plus_hits,
-            "end_em": ae.eval.end_em,
-            "shield": ae.eval.shield,
-            "atk_red": ae.eval.atk_red,
-        }
-        for ae in res.ranked_actions
-    ]
+    return ranked_to_dicts(res)
 
 
 def _parse_rune_grant(code: str) -> tuple[g.Rune, int]:
@@ -568,6 +554,7 @@ class CombatSession:
                 deep_opts = g.SearchOptions()
                 deep_opts.time_limit_ms = t_ms
                 deep_opts.max_pass = 3
+                deep_opts.want_pv = True
                 deep_opts.recast_root_samples = 128 if t_ms >= 5000 else (64 if t_ms >= 1500 else 32)
                 deep_opts.process_priority = self.process_priority
 
@@ -628,6 +615,7 @@ class CombatSession:
             opts = g.SearchOptions()
             opts.time_limit_ms = t_ms
             opts.max_pass = 3
+            opts.want_pv = True
             opts.recast_root_samples = 64 if t_ms >= 1500 else 32
             opts.process_priority = self.process_priority
 
@@ -652,6 +640,35 @@ class CombatSession:
         finally:
             with self.lock:
                 self.searching = False
+
+    def apply_line(self, actions: list[str]) -> dict:
+        """Play the steps of a recommended line one after another. Stops after the first step that needs input
+        (Herald, Beckon, Expand, Alter, Recast) or when the turn ends; every step is its own undo entry."""
+        played = 0
+        for action in actions:
+            self.play_action(action)
+            played += 1
+            with self.lock:
+                if self.phase != "ready":
+                    break
+        with self.lock:
+            return {"played": played, "phase": self.phase}
+
+    def _candidate_previews(self) -> list[dict]:
+        """With two cards in the Orbit the third decides the Pursuit: show what each hand card would do."""
+        s = self.state
+        if self.phase != "ready" or int(s.orbit_len) != 2:
+            return []
+        out = []
+        for cid in range(15):
+            if s.hand_ast[cid] > 0:
+                trial = s.copy()
+                res, bd = g.play_asterism_explained(trial, self.cfg, cid)
+                out.append({
+                    "card": g.card_to_str(cid), "hits": int(res.stars_surge_hits), "dmg": res.total_dmg(),
+                    "forbidden": bool(res.is_forbidden),
+                })
+        return out
 
     def cancel_search(self) -> None:
         self.cancel_token.cancel()
@@ -792,6 +809,7 @@ class CombatSession:
                     "has_e2": bool(self.cfg.has_e2),
                 },
                 "state": state_to_dict(self.state, self.cfg),
+                "candidates": self._candidate_previews(),
                 "totals": {
                     "total_dmg": round(self.total_dmg, 2),
                     "turn_dmg": round(self.turn_dmg, 2),

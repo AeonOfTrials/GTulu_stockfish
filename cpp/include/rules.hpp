@@ -22,7 +22,7 @@ void start_turn_rng(GameState& s, std::mt19937_64& rng);
 void apply_manual_draw(GameState& s, const std::vector<uint8_t>& drawn_cards);
 void start_turn_manual(GameState& s, const std::array<uint8_t, 4>& ast_cards, Rune r0, Rune r1);
 
-StepResult play_asterism(GameState& s, const Config& cfg, uint8_t card_id);
+StepResult play_asterism(GameState& s, const Config& cfg, uint8_t card_id, StepBreakdown* bd = nullptr);
 
 // Play a Rune and pay cost (non-Herald Runes resolve immediately via RNG;
 // for Herald, call pay_rune_only + apply_herald_choice or play_rune_rng)
@@ -39,7 +39,7 @@ void apply_expand_manual(GameState& s, const std::array<Rune, 3>& runes);
 uint32_t clear_for_recast_before_refill(GameState& s);
 void apply_recast_manual(GameState& s, const std::array<uint8_t, 4>& drawn_ast, Rune r0, Rune r1);
 
-void resolve_stars_surge(GameState& s, const Config& cfg, StepResult& out);
+void resolve_stars_surge(GameState& s, const Config& cfg, StepResult& out, StepBreakdown* bd = nullptr);
 void end_turn(GameState& s, StepResult& out);
 
 // Helper combinatorics

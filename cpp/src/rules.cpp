@@ -247,7 +247,7 @@ void start_turn_manual(GameState& s, const std::array<uint8_t, 4>& ast_cards, Ru
     ++s.hand_rune_5[static_cast<uint8_t>(r1)];
 }
 
-StepResult play_asterism(GameState& s, const Config& cfg, uint8_t card_id) {
+StepResult play_asterism(GameState& s, const Config& cfg, uint8_t card_id, StepBreakdown* bd) {
     if (card_id >= NUM_CARD_TYPES) throw std::invalid_argument("Invalid card_id");
     if (s.hand_ast[card_id] == 0) throw std::runtime_error("Card not in hand: " + card_to_str(card_id));
     if (s.orbit_len >= 3) throw std::runtime_error("Orbit already full");
@@ -270,14 +270,24 @@ StepResult play_asterism(GameState& s, const Config& cfg, uint8_t card_id) {
         s.tentacle_pips += static_cast<uint32_t>(triggers) * 3;
     }
 
+    if (bd) {
+        bd->card = card_id;
+        bd->slot = triggers;
+        bd->orbit_mv = (st == Set::Antares) ? 9.40 : (st == Set::Scutum ? 7.20 : 4.80);
+        bd->orbit_atk = cfg.atk;
+        bd->orbit_dmg = out.orbit_dmg;
+        bd->orbit_atk_red = out.enemy_atk_red;
+        bd->orbit_pips = (st == Set::Pleiades) ? static_cast<uint32_t>(triggers) * 3 : 0;
+    }
+
     if (triggers == 3) {
-        resolve_stars_surge(s, cfg, out);
+        resolve_stars_surge(s, cfg, out, bd);
         end_turn(s, out);
     }
     return out;
 }
 
-void resolve_stars_surge(GameState& s, const Config& cfg, StepResult& out) {
+void resolve_stars_surge(GameState& s, const Config& cfg, StepResult& out, StepBreakdown* bd) {
     if (s.orbit_len != 3) throw std::runtime_error("Orbit must have 3 cards for Stars Surge");
 
     uint8_t b_mask = 0;
@@ -292,48 +302,93 @@ void resolve_stars_surge(GameState& s, const Config& cfg, StepResult& out) {
         else ++n_P;
     }
 
-    uint8_t hits = 3;
+    uint8_t b_bonus = 0, s_bonus = 0, b_kind = 0, s_kind = 0;
     int distinct_b = popcount5(b_mask);
     if (distinct_b == 1) {
-        hits += 6;
+        b_bonus = 6;
+        b_kind = 2;
     } else if (distinct_b == 3 && is_circular_consecutive(b_mask)) {
-        hits += 3;
+        b_bonus = 3;
+        b_kind = 1;
     }
 
     int distinct_s = (n_A > 0) + (n_S > 0) + (n_P > 0);
     if (distinct_s == 1) {
-        hits += 6;
+        s_bonus = 6;
+        s_kind = 2;
     } else if (distinct_s == 3) {
-        hits += 3;
+        s_bonus = 3;
+        s_kind = 1;
     }
 
+    const uint8_t hits = static_cast<uint8_t>(3 + b_bonus + s_bonus);
     out.stars_surge_hits = hits;
     out.is_forbidden = (hits == 15);
 
     double eff_atk = cfg.atk;
+    double scaled_tent = 0.0;
     if (n_A == 3) {
         double base_tent = cfg.init_base_tentacle_dmg + 0.01 * cfg.def_stat * static_cast<double>(s.tentacle_pips);
-        double scaled_tent = base_tent * (1.0 + cfg.tentacle_dmg_bonus_pct);
+        scaled_tent = base_tent * (1.0 + cfg.tentacle_dmg_bonus_pct);
         eff_atk += 3.0 * scaled_tent;
     }
+
+    const double base_mv = 9.60 + 1.60 * static_cast<double>(n_A);
+    const double buff_before = 0.02 * static_cast<double>(s.stars_surge_stacks);
+    const double dmg_before = out.stars_surge_dmg;
+    double ss_atk_red = 0.0, ss_shield = 0.0;
+    uint32_t ss_pips = 0;
 
     for (uint8_t k = 0; k < hits; ++k) {
         if (n_P == 3) {
             ++s.stars_surge_stacks; // +2% applied immediately before hit k
         }
         double buff = 0.02 * static_cast<double>(s.stars_surge_stacks);
-        double hit_mv = (9.60 + 1.60 * static_cast<double>(n_A)) * (1.0 + buff);
-        out.stars_surge_dmg += eff_atk * hit_mv;
+        double hit_mv = base_mv * (1.0 + buff);
+        double hit_dmg = eff_atk * hit_mv;
+        out.stars_surge_dmg += hit_dmg;
+        if (bd && k < 15) {
+            bd->hit_mv[k] = hit_mv;
+            bd->hit_dmg[k] = hit_dmg;
+        }
 
         if (n_S > 0) {
-            out.enemy_atk_red += 0.06 * static_cast<double>(n_S) * cfg.def_stat;
+            double v = 0.06 * static_cast<double>(n_S) * cfg.def_stat;
+            out.enemy_atk_red += v;
+            ss_atk_red += v;
         }
         if (n_S == 3) {
-            out.shield_gained += 0.18 * cfg.def_stat;
+            double v = 0.18 * cfg.def_stat;
+            out.shield_gained += v;
+            ss_shield += v;
         }
         if (n_P > 0) {
             s.tentacle_pips += n_P; // +0.01 * n_P * DEF
+            ss_pips += n_P;
         }
+    }
+
+    if (bd) {
+        bd->stars_surge = true;
+        for (int i = 0; i < 3; ++i) bd->orbit_cards[i] = s.orbit_cards[i];
+        bd->n_antares = n_A;
+        bd->n_scutum = n_S;
+        bd->n_pleiades = n_P;
+        bd->brilliance_kind = b_kind;
+        bd->set_kind = s_kind;
+        bd->base_hits = 3;
+        bd->brilliance_bonus = b_bonus;
+        bd->set_bonus = s_bonus;
+        bd->hits = hits;
+        bd->base_mv = base_mv;
+        bd->buff_before = buff_before;
+        bd->buff_after = 0.02 * static_cast<double>(s.stars_surge_stacks);
+        bd->eff_atk = eff_atk;
+        bd->scaled_tentacle = scaled_tent;
+        bd->ss_dmg = out.stars_surge_dmg - dmg_before;
+        bd->ss_atk_red = ss_atk_red;
+        bd->ss_shield = ss_shield;
+        bd->ss_pips = ss_pips;
     }
 
     for (int i = 0; i < 3; ++i) {

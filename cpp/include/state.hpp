@@ -129,6 +129,32 @@ struct StepResult {
     double total_dmg() const { return orbit_dmg + stars_surge_dmg; }
 };
 
+// Everything the UI needs to show the math of one played Asterism (filled by play_asterism on request).
+struct StepBreakdown {
+    uint8_t card = 0;
+    uint8_t slot = 0;                    // Orbit slot filled (1..3) = number of triggers
+    double orbit_mv = 0.0;               // multiplier of one trigger (9.40 / 7.20 / 4.80)
+    double orbit_atk = 0.0;              // ATK used for the placement damage
+    double orbit_dmg = 0.0;
+    double orbit_atk_red = 0.0;
+    uint32_t orbit_pips = 0;             // Tentacle pips gained by the placement (3 per Pleiades trigger)
+    bool stars_surge = false;            // slot 3: the Pursuit resolved
+    std::array<uint8_t, 3> orbit_cards{};
+    uint8_t n_antares = 0, n_scutum = 0, n_pleiades = 0;
+    uint8_t brilliance_kind = 0;         // 0 none, 1 consecutive, 2 same
+    uint8_t set_kind = 0;                // 0 split (2+1), 1 mixed, 2 same
+    uint8_t base_hits = 3, brilliance_bonus = 0, set_bonus = 0, hits = 0;
+    double base_mv = 0.0;                // 9.60 + 1.60 x n_antares, before the buff
+    double buff_before = 0.0, buff_after = 0.0;
+    double eff_atk = 0.0;                // ATK, or ATK + 3 x scaled Tentacle for three Antares
+    double scaled_tentacle = 0.0;
+    double ss_dmg = 0.0;
+    double ss_atk_red = 0.0, ss_shield = 0.0;
+    uint32_t ss_pips = 0;
+    std::array<double, 15> hit_mv{};     // multiplier of every hit (buff included)
+    std::array<double, 15> hit_dmg{};
+};
+
 // Fast deterministic Zobrist hashing for Transposition Tables
 struct ZobristTable {
     std::array<uint64_t, 8> turn{};

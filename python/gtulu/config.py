@@ -10,6 +10,7 @@ from pathlib import Path
 
 import gtulu as g
 from gtulu.fsutil import atomic_write_text
+from gtulu.lines import ranked_to_dicts
 
 ENGINE_VERSION = 2
 
@@ -267,22 +268,7 @@ class KnowledgeCache:
             return
         zhex = f"{state.zobrist_hash():016x}"
         sig = config_signature(cfg, obj)
-        ranked = [
-            {
-                "action": ae.action.to_string(),
-                "score": ae.eval.score,
-                "total_dmg": ae.eval.total_dmg,
-                "turn_dmg": ae.eval.turn_dmg,
-                "turn_hits": ae.eval.turn_hits,
-                "total_hits": ae.eval.total_hits,
-                "prob_15_hits": ae.eval.prob_15_hits,
-                "prob_12plus_hits": ae.eval.prob_12plus_hits,
-                "end_em": ae.eval.end_em,
-                "shield": ae.eval.shield,
-                "atk_red": ae.eval.atk_red,
-            }
-            for ae in res.ranked_actions
-        ]
+        ranked = ranked_to_dicts(res)
         with self._connect() as con:
             con.execute(
                 """

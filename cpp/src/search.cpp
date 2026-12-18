@@ -289,7 +289,8 @@ void ExpectimaxSolver::tt_store(
     uint64_t h,
     const EvalVec& val,
     uint8_t quality,
-    uint8_t rem_tag
+    uint8_t rem_tag,
+    const Action* best
 ) {
     TTEntry& e = tt_[h & tt_mask_];
     if (!e.valid || e.hash != h || quality >= e.quality) {
@@ -299,8 +300,20 @@ void ExpectimaxSolver::tt_store(
         e.quality = quality;
         e.recast_rem_tag = rem_tag;
         e.valid = true;
+        e.has_best = (best != nullptr);
+        if (best) e.best_action = *best;
     }
 }
+
+bool ExpectimaxSolver::tt_best_action(const GameState& s, uint64_t h, Action& out) const {
+    const TTEntry& e = tt_[h & tt_mask_];
+    if (e.valid && e.hash == h && e.has_best && e.state == s) {
+        out = e.best_action;
+        return true;
+    }
+    return false;
+}
+
 
 ExpectimaxSolver::ActionList ExpectimaxSolver::legal_actions(
     const GameState& s,
@@ -347,7 +360,8 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::solve_deterministic_asterisms(
     const GameState& s,
     const Config& cfg,
     const ObjectiveSpec& obj,
-    SearchContext& ctx
+    SearchContext& ctx,
+    Action* best_out
 ) const {
     const uint32_t need = 3u - static_cast<uint32_t>(s.orbit_len);
     if (s.total_hand_asterisms() < need) {
@@ -368,6 +382,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::solve_deterministic_asterisms(
             ev.add_step(st1, obj);
             if (first || ev.score > best.score) {
                 best = ev;
+                if (best_out) *best_out = Action{ActionType::PlayAsterism, static_cast<uint8_t>(c1)};
                 first = false;
             }
         }
@@ -388,6 +403,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::solve_deterministic_asterisms(
                 ev.add_step(st1, obj);
                 if (first || ev.score > best.score) {
                     best = ev;
+                    if (best_out) *best_out = Action{ActionType::PlayAsterism, static_cast<uint8_t>(c1)};
                     first = false;
                 }
             }
@@ -416,6 +432,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::solve_deterministic_asterisms(
                 ev.add_step(st1, obj);
                 if (first || ev.score > best.score) {
                     best = ev;
+                    if (best_out) *best_out = Action{ActionType::PlayAsterism, static_cast<uint8_t>(c1)};
                     first = false;
                 }
             }
@@ -805,9 +822,11 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::search_node(
 
     // Fast path: once no Rune can ever become playable this turn, solve remaining 1..3 Asterisms in-place
     if (s.orbit_len < 3 && !any_rune_possible_this_turn(s)) {
-        auto det = solve_deterministic_asterisms(s, cfg, obj, ctx);
+        Action det_a{};
+        auto det = solve_deterministic_asterisms(s, cfg, obj, ctx, &det_a);
         if (ctx.aborted) return {};
-        tt_store(cs, h, det.eval, 255, 255);
+        const bool det_ok = det.eval.score > -1e17;     // -1e18 marks "not enough Asterisms in hand"
+        tt_store(cs, h, det.eval, 255, 255, det_ok ? &det_a : nullptr);
         return det;
     }
 
@@ -819,6 +838,7 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::search_node(
     }
 
     EvalVec best{};
+    Action best_a{};
     bool first = true;
     bool all_children_exact = true;
 
@@ -828,13 +848,85 @@ ExpectimaxSolver::NodeResult ExpectimaxSolver::search_node(
         all_children_exact &= res.is_exact;
         if (first || res.eval.score > best.score) {
             best = res.eval;
+            best_a = acts.items[i];
             first = false;
         }
     }
 
     uint8_t q = all_children_exact ? 255 : budget.quality;
-    tt_store(cs, h, best, q, rtag);
+    tt_store(cs, h, best, q, rtag, &best_a);
     return {best, all_children_exact};
+}
+
+std::vector<PVStep> ExpectimaxSolver::extract_pv(
+    const GameState& root,
+    const Action& first,
+    const Config& cfg,
+    const ObjectiveSpec& obj,
+    const PassBudget& budget,
+    int max_len,
+    SearchContext& ctx
+) {
+    std::vector<PVStep> pv;
+    GameState s = root;
+    Action act = first;
+    const int recast_rem = budget.max_recast_depth;
+    int shift_streak = 0;
+
+    for (int i = 0; i < max_len; ++i) {
+        PVStep step;
+        step.action = act;
+
+        if (act.type == ActionType::PlayAsterism) {
+            if (act.param >= NUM_CARD_TYPES || s.hand_ast[act.param] == 0 || s.orbit_len >= 3) break;
+            const uint8_t em_before = s.etched_memory;
+            step.runes_left = static_cast<uint8_t>(s.orbit_len == 2 ? s.total_hand_runes() : 0);
+            StepBreakdown bd;
+            StepResult sr = play_asterism(s, cfg, act.param, &bd);
+            step.has_breakdown = true;
+            step.breakdown = bd;
+            step.ends_turn = sr.turn_ended;
+            step.aftershock = static_cast<uint8_t>(s.etched_memory > em_before ? s.etched_memory - em_before : 0);
+            shift_streak = 0;
+        } else {
+            const uint8_t tier = (act.type == ActionType::PlayRune0) ? 0 : 5;
+            const Rune r = static_cast<Rune>(act.param);
+            const uint8_t cost = get_effective_rune_cost(s, r, tier);
+            const bool have = (tier == 0 ? s.hand_rune_0[act.param] : s.hand_rune_5[act.param]) > 0;
+            if (!have || s.etched_memory < cost) break;
+            step.effective_cost = cost;
+            step.e2_discount = (tier == 5 && cost < 5);
+            if (r != Rune::Gleam && r != Rune::Dim) {      // random outcome: the line ends here
+                step.chance = true;
+                step.em_after = static_cast<uint8_t>(s.etched_memory - cost);
+                step.buff_after = 0.02 * static_cast<double>(s.stars_surge_stacks);
+                step.tentacle_after = cfg.init_base_tentacle_dmg * (1.0 + cfg.tentacle_dmg_bonus_pct) +
+                                      0.01 * cfg.def_stat * static_cast<double>(s.tentacle_pips) * (1.0 + cfg.tentacle_dmg_bonus_pct);
+                pv.push_back(step);
+                break;
+            }
+            pay_rune(s, r, tier);
+            if (r == Rune::Gleam) apply_gleam(s);
+            else apply_dim(s);
+            shift_streak += (r == Rune::Gleam) ? 1 : -1;
+        }
+
+        step.em_after = s.etched_memory;
+        step.buff_after = 0.02 * static_cast<double>(s.stars_surge_stacks);
+        step.tentacle_after = (cfg.init_base_tentacle_dmg + 0.01 * cfg.def_stat * static_cast<double>(s.tentacle_pips)) *
+                              (1.0 + cfg.tentacle_dmg_bonus_pct);
+        pv.push_back(step);
+        if (step.ends_turn) break;
+
+        // Best reply in the new position: search_node stores it in the transposition table.
+        search_node(s, cfg, obj, budget, i + 1, 0, recast_rem, shift_streak, ctx);
+        if (ctx.aborted) break;
+        const GameState cs = canonicalize_for_tt(s);
+        Action nxt{};
+        if (!tt_best_action(cs, zobrist().hash(cs), nxt)) break;
+        act = nxt;
+    }
+    return pv;
 }
 
 SearchResult ExpectimaxSolver::analyze(
@@ -890,6 +982,7 @@ SearchResult ExpectimaxSolver::analyze(
         {3, 3, opts.beckon_exact_limit, 35, 64, opts.recast_root_samples, opts.recast_deep_samples, 2, 4}
     };
     int target_passes = std::clamp(opts.max_pass, 1, 3);
+    int last_pass_idx = -1;
 
     for (int p_idx = 0; p_idx < target_passes; ++p_idx) {
         const PassBudget& budget = passes[p_idx];
@@ -905,7 +998,7 @@ SearchResult ExpectimaxSolver::analyze(
                 final_res.cancelled = (cancel_flag && cancel_flag->load(std::memory_order_relaxed));
                 break;
             }
-            candidates.push_back({a, res.eval});
+            candidates.push_back({a, res.eval, res.is_exact});
             pass_exact &= res.is_exact;
         }
 
@@ -920,6 +1013,7 @@ SearchResult ExpectimaxSolver::analyze(
         final_res.ranked_actions = std::move(candidates);
         final_res.completed_pass = budget.report_pass;
         final_res.exact_turn_solved = pass_exact;
+        last_pass_idx = p_idx;
 
         acts.clear();
         for (const auto& ce : final_res.ranked_actions) {
@@ -928,6 +1022,20 @@ SearchResult ExpectimaxSolver::analyze(
 
         if (pass_exact) {
             break;
+        }
+    }
+
+    if (opts.want_pv && !final_res.ranked_actions.empty()) {
+        // The walk mostly reads the transposition table of the last finished pass; give it a short grace period
+        // of its own in case the search itself ran into its deadline.
+        ctx.aborted = false;
+        ctx.check_deadline = true;
+        ctx.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(150, opts.time_limit_ms / 8));
+        const PassBudget& pv_budget = passes[static_cast<size_t>(std::max(0, last_pass_idx))];
+        const int n = std::min<int>(std::max(1, opts.pv_top_n), static_cast<int>(final_res.ranked_actions.size()));
+        for (int i = 0; i < n; ++i) {
+            auto& ae = final_res.ranked_actions[static_cast<size_t>(i)];
+            ae.pv = extract_pv(root_state, ae.action, cfg, obj, pv_budget, std::max(1, opts.pv_max_len), ctx);
         }
     }
 

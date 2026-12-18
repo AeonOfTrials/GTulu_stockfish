@@ -35,9 +35,27 @@ struct Action {
     std::string to_string() const;
 };
 
+// One step of a principal variation: what to play, what it costs, and (for Asterisms) the math behind it.
+struct PVStep {
+    Action action;
+    uint8_t effective_cost = 0;      // EM paid (Runes); 0 for Asterisms
+    bool e2_discount = false;        // E2's -2 applied to this Rune
+    bool chance = false;             // random outcome (Herald / Beckon / Expand / Alter / Recast): the line stops here
+    bool ends_turn = false;          // this Asterism completed the Orbit (Stars Surge resolved)
+    bool has_breakdown = false;
+    StepBreakdown breakdown{};
+    uint8_t runes_left = 0;          // unplayed Runes discarded at turn end (the Aftershock source)
+    uint8_t aftershock = 0;          // EM actually gained from them
+    uint8_t em_after = 0;            // Etched Memory after this step
+    double buff_after = 0.0;         // Stars Surge buff B after this step
+    double tentacle_after = 0.0;     // scaled Tentacle DMG after this step
+};
+
 struct ActionEval {
     Action action;
     EvalVec eval;
+    bool exact = false;              // solved exactly (no sampling anywhere below this action)
+    std::vector<PVStep> pv;          // filled when SearchOptions::want_pv is set
 };
 
 struct SearchOptions {
@@ -49,6 +67,9 @@ struct SearchOptions {
     int beckon_exact_limit = 120;
     uint64_t seed = 0x9E3779B97F4A7C15ULL;
     std::string process_priority = "below_normal";
+    bool want_pv = false;            // also return the principal variation of the best actions
+    int pv_top_n = 5;                // ... for this many ranked actions
+    int pv_max_len = 12;
 };
 
 struct SearchResult {
@@ -99,6 +120,8 @@ private:
         uint8_t quality = 0;
         uint8_t recast_rem_tag = 0;
         bool valid = false;
+        Action best_action{};
+        bool has_best = false;
     };
 
     struct PassBudget {
@@ -153,7 +176,8 @@ private:
 
     void ensure_tt(int log2_size, uint64_t sig);
     bool tt_lookup(const GameState& s, uint64_t h, uint8_t req_quality, uint8_t rem_tag, EvalVec& out, bool& exact_out);
-    void tt_store(const GameState& s, uint64_t h, const EvalVec& val, uint8_t quality, uint8_t rem_tag);
+    void tt_store(const GameState& s, uint64_t h, const EvalVec& val, uint8_t quality, uint8_t rem_tag, const Action* best = nullptr);
+    bool tt_best_action(const GameState& s, uint64_t h, Action& out) const;
 
     ActionList legal_actions(const GameState& s, int recast_rem, int depth, int shift_streak = 0) const;
 
@@ -161,7 +185,8 @@ private:
         const GameState& s,
         const Config& cfg,
         const ObjectiveSpec& obj,
-        SearchContext& ctx
+        SearchContext& ctx,
+        Action* best_out = nullptr
     ) const;
 
     NodeResult eval_action(
@@ -199,6 +224,17 @@ private:
         int recast_rem,
         int shift_streak,
         bool allow_delayed_herald,
+        SearchContext& ctx
+    );
+
+    // Follow the best deterministic replies after `first`; stops at the first random outcome or the end of the turn.
+    std::vector<PVStep> extract_pv(
+        const GameState& root,
+        const Action& first,
+        const Config& cfg,
+        const ObjectiveSpec& obj,
+        const PassBudget& budget,
+        int max_len,
         SearchContext& ctx
     );
 };

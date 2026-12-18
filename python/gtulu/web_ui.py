@@ -371,6 +371,8 @@ def make_handler(
                 elif path == "/api/play":
                     res = session.play_action(body["action"])
                     self._send_json(HTTPStatus.OK, res)
+                elif path == "/api/apply_line":
+                    self._send_json(HTTPStatus.OK, session.apply_line(list(body["actions"])))
                 elif path == "/api/rank_herald":
                     ranked = session.rank_herald_options(body["options"])
                     self._send_json(HTTPStatus.OK, {"ranked": ranked})

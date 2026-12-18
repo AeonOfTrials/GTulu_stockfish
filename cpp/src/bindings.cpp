@@ -115,9 +115,58 @@ PYBIND11_MODULE(gtulu_cpp, m) {
         .def_readwrite("param", &Action::param)
         .def("to_string", &Action::to_string);
 
+    py::class_<StepBreakdown>(m, "StepBreakdown")
+        .def(py::init<>())
+        .def_readonly("card", &StepBreakdown::card)
+        .def_readonly("slot", &StepBreakdown::slot)
+        .def_readonly("orbit_mv", &StepBreakdown::orbit_mv)
+        .def_readonly("orbit_atk", &StepBreakdown::orbit_atk)
+        .def_readonly("orbit_dmg", &StepBreakdown::orbit_dmg)
+        .def_readonly("orbit_atk_red", &StepBreakdown::orbit_atk_red)
+        .def_readonly("orbit_pips", &StepBreakdown::orbit_pips)
+        .def_readonly("stars_surge", &StepBreakdown::stars_surge)
+        .def_readonly("orbit_cards", &StepBreakdown::orbit_cards)
+        .def_readonly("n_antares", &StepBreakdown::n_antares)
+        .def_readonly("n_scutum", &StepBreakdown::n_scutum)
+        .def_readonly("n_pleiades", &StepBreakdown::n_pleiades)
+        .def_readonly("brilliance_kind", &StepBreakdown::brilliance_kind)
+        .def_readonly("set_kind", &StepBreakdown::set_kind)
+        .def_readonly("base_hits", &StepBreakdown::base_hits)
+        .def_readonly("brilliance_bonus", &StepBreakdown::brilliance_bonus)
+        .def_readonly("set_bonus", &StepBreakdown::set_bonus)
+        .def_readonly("hits", &StepBreakdown::hits)
+        .def_readonly("base_mv", &StepBreakdown::base_mv)
+        .def_readonly("buff_before", &StepBreakdown::buff_before)
+        .def_readonly("buff_after", &StepBreakdown::buff_after)
+        .def_readonly("eff_atk", &StepBreakdown::eff_atk)
+        .def_readonly("scaled_tentacle", &StepBreakdown::scaled_tentacle)
+        .def_readonly("ss_dmg", &StepBreakdown::ss_dmg)
+        .def_readonly("ss_atk_red", &StepBreakdown::ss_atk_red)
+        .def_readonly("ss_shield", &StepBreakdown::ss_shield)
+        .def_readonly("ss_pips", &StepBreakdown::ss_pips)
+        .def_readonly("hit_mv", &StepBreakdown::hit_mv)
+        .def_readonly("hit_dmg", &StepBreakdown::hit_dmg);
+
+    py::class_<PVStep>(m, "PVStep")
+        .def(py::init<>())
+        .def_readonly("action", &PVStep::action)
+        .def_readonly("effective_cost", &PVStep::effective_cost)
+        .def_readonly("e2_discount", &PVStep::e2_discount)
+        .def_readonly("chance", &PVStep::chance)
+        .def_readonly("ends_turn", &PVStep::ends_turn)
+        .def_readonly("has_breakdown", &PVStep::has_breakdown)
+        .def_readonly("breakdown", &PVStep::breakdown)
+        .def_readonly("runes_left", &PVStep::runes_left)
+        .def_readonly("aftershock", &PVStep::aftershock)
+        .def_readonly("em_after", &PVStep::em_after)
+        .def_readonly("buff_after", &PVStep::buff_after)
+        .def_readonly("tentacle_after", &PVStep::tentacle_after);
+
     py::class_<ActionEval>(m, "ActionEval")
         .def_readonly("action", &ActionEval::action)
-        .def_readonly("eval", &ActionEval::eval);
+        .def_readonly("eval", &ActionEval::eval)
+        .def_readonly("exact", &ActionEval::exact)
+        .def_readonly("pv", &ActionEval::pv);
 
     py::class_<CancelToken>(m, "CancelToken")
         .def(py::init<>())
@@ -134,7 +183,10 @@ PYBIND11_MODULE(gtulu_cpp, m) {
         .def_readwrite("recast_deep_samples", &SearchOptions::recast_deep_samples)
         .def_readwrite("beckon_exact_limit", &SearchOptions::beckon_exact_limit)
         .def_readwrite("seed", &SearchOptions::seed)
-        .def_readwrite("process_priority", &SearchOptions::process_priority);
+        .def_readwrite("process_priority", &SearchOptions::process_priority)
+        .def_readwrite("want_pv", &SearchOptions::want_pv)
+        .def_readwrite("pv_top_n", &SearchOptions::pv_top_n)
+        .def_readwrite("pv_max_len", &SearchOptions::pv_max_len);
 
     py::class_<SearchResult>(m, "SearchResult")
         .def_readonly("ranked_actions", &SearchResult::ranked_actions)
@@ -275,7 +327,12 @@ PYBIND11_MODULE(gtulu_cpp, m) {
 
     m.def("apply_manual_draw", &apply_manual_draw);
     m.def("start_turn_manual", &start_turn_manual);
-    m.def("play_asterism", &play_asterism);
+    m.def("play_asterism", [](GameState& s, const Config& cfg, uint8_t card) { return play_asterism(s, cfg, card); });
+    m.def("play_asterism_explained", [](GameState& s, const Config& cfg, uint8_t card) {
+        StepBreakdown bd;
+        StepResult r = play_asterism(s, cfg, card, &bd);
+        return py::make_tuple(r, bd);
+    });
 
     m.def("pay_rune", &pay_rune);
     m.def("apply_gleam", &apply_gleam);
