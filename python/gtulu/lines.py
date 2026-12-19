@@ -79,8 +79,11 @@ def ranked_to_dicts(res: g.SearchResult, tie_eps: float = TIE_EPS) -> list[dict]
     if rows:
         best = rows[0]
         for i, r in enumerate(rows):
-            r["delta"] = r["total_dmg"] - best["total_dmg"]
-            r["delta_pct"] = (100.0 * r["delta"] / best["total_dmg"]) if best["total_dmg"] else 0.0
+            # The lines are ranked by the objective's score, so that is what the delta measures (damage for Max DMG,
+            # hits for Max hits); the plain damage difference travels along for tooltips.
+            r["delta"] = r["score"] - best["score"]
+            r["delta_pct"] = (100.0 * r["delta"] / abs(best["score"])) if best["score"] else 0.0
+            r["delta_dmg"] = r["total_dmg"] - best["total_dmg"]
             r["tie"] = i > 0 and abs(r["score"] - best["score"]) <= tie_eps * max(1e-9, abs(best["score"]))
             r["rank"] = 1 if (i == 0 or r["tie"]) else i + 1
     return rows

@@ -66,3 +66,38 @@ def test_candidate_previews_appear_with_two_cards_in_the_orbit(tmp_path):
     assert cands["A1"]["dmg"] > cands["S2"]["dmg"]
     # the preview must not have changed the game
     assert sess.snapshot_dict()["state"]["orbit"] == ["A1", "A1"]
+
+
+def test_background_search_returns_lines_even_when_the_scout_solves_the_turn(tmp_path):
+    """The 120 ms scout pass can solve a small position exactly, and then no deep search follows:
+    its rows must carry the lines too (and the exact result is worth caching)."""
+    sess = CombatSession(db_path=tmp_path / "cache.db", model_path=tmp_path / "none.bin")
+    sess.new_combat(initial_em=3, has_e2=True, mode="hits", horizon_turns=1)
+    sess.submit_turn_draw(["A2", "A3", "A3", "S5"], "GL", "DI")
+    sess.start_background_analysis(time_limit_ms=2000)
+    deadline = time.time() + 15
+    while sess.snapshot_dict()["searching"] and time.time() < deadline:
+        time.sleep(0.02)
+    snap = sess.snapshot_dict()
+    assert snap["searching"] is False and snap["last_error"] is None
+    analysis = snap["analysis"]
+    assert analysis["exact_turn_solved"] is True
+    assert [s["action"] for s in analysis["ranked"][0]["pv"]] == ["PLAY A3", "PLAY A3", "RUNE GL", "PLAY A3"]
+    cached = sess.cache.lookup(sess.state, sess.cfg, sess.current_objective())
+    assert cached is not None and cached["ranked"][0]["pv"]
+
+
+def test_deltas_follow_the_objective_score_not_the_damage(tmp_path):
+    """The lines are ranked by the objective's score; 'Max hits' must not show a damage difference as the delta."""
+    sess = CombatSession(db_path=tmp_path / "cache.db", model_path=tmp_path / "none.bin")
+    sess.new_combat(initial_em=3, has_e2=True, mode="hits", horizon_turns=1)
+    sess.submit_turn_draw(["A2", "A3", "A3", "S5"], "GL", "DI")
+    rows = sess.analyze_current(time_limit_ms=2000)["ranked"]
+    best = rows[0]
+    assert [r["action"] for r in rows[:2]] == ["PLAY A3", "PLAY A2"] and len(rows) >= 3
+    for r in rows:
+        assert r["delta"] == pytest.approx(r["score"] - best["score"])
+        assert r["delta_pct"] == pytest.approx(100.0 * (r["score"] - best["score"]) / best["score"])
+        assert r["delta_dmg"] == pytest.approx(r["total_dmg"] - best["total_dmg"])
+        assert r["delta"] <= 1e-9                                    # never "better than the best"
+    assert -22.0 < rows[1]["delta_pct"] < -18.0                      # 12 hits instead of 15, whatever the damage says

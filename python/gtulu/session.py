@@ -530,6 +530,7 @@ class CombatSession:
                     fast_opts = g.SearchOptions()
                     fast_opts.time_limit_ms = 120
                     fast_opts.max_pass = 1
+                    fast_opts.want_pv = True            # a scout that solves the turn exactly is the final answer: it needs its lines
                     fast_opts.recast_root_samples = 16
                     fast_opts.process_priority = self.process_priority
                     r_fast = self._solve("analyze", s_copy, cfg_copy, obj, fast_opts, self.cancel_token)
@@ -548,6 +549,8 @@ class CombatSession:
                                 "continuing": not r_fast.exact_turn_solved,
                                 "ranked": _res_to_ranked(r_fast),
                             }
+                    if r_fast.exact_turn_solved and not r_fast.cancelled and r_fast.ranked_actions:
+                        self.cache.store(s_copy, cfg_copy, obj, r_fast)       # exact is exact: worth keeping
                     if r_fast.exact_turn_solved or r_fast.cancelled:
                         return
 
