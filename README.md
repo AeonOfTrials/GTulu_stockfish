@@ -36,6 +36,7 @@ This project is a **non-commercial, fan-made mathematical modeling and decision-
 ## Key Features
 
 - **Live Play Advisor:** Stockfish-style auto-analysis (`Book Cache Hit → Live Deep Refinement`), clickable card/rune inputs, `Undo` / `Save` / `Load`, and live `45`-card hypergeometric Draw Pile tracking.
+  - **Best line:** the recommended sequence of moves (e.g. `A3 → A3 → GL (3 EM, E2) → A3 ⟳ 15 hits`) with its expected damage, hits, `P(15)` and Etched Memory, a step-by-step *Show math* view, the alternative lines with their difference to the best one, ★ / #2 / #3 markers on your hand, a preview of the third Orbit card, and *Apply line* to play the recommended steps.
 - **Overnight Offline Trainer:** Turn `6 → 1` Backward Dynamic Programming training a compact residual `ValueNet` (`32→64→64→4`), supporting exact `dd/mm/yyyy hh:mm` stop deadlines, full-CPU mode, and hourly 5-minute cooling breaks.
 - **Visual Database Analyzer:** Built-in SVG charts tracking 6-turn damage progression, Set allocation (`Pleiades` vs `Antares` vs `Scutum`), Hit/Forbidden rates vs `Etched Memory`, and Bellman convergence.
 - **Customizable Aesthetics:** Drop `.png` wallpapers into `assets/backgrounds/` for timed random transitions (or enjoy the monochrome dark fallback), and customize any UI icon in `assets/icons/` (see [`assets/icons/ICONS.md`](assets/icons/ICONS.md)).

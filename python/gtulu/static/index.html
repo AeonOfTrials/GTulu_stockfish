@@ -115,135 +115,8 @@
 
   <!-- WORKSPACE 1: LIVE PLAY ADVISOR -->
 <section id="viewLive" class="grid" style="display:none">
-  <div class="card">
-    <div class="row" style="justify-content:space-between;margin-bottom:8px">
-      <h3 style="margin:0">Combat Setup</h3>
-      <div class="row">
-        <select id="presetSelect" onchange="applySelectedPreset()" style="max-width:165px"></select>
-        <button onclick="saveCurrentAsPreset()"><span data-icon="save">💾</span> Save</button>
-      </div>
-    </div>
-    <div class="row" style="margin-bottom:8px">
-      <label>Initial EM <input id="cfgEm" type="number" min="0" max="65" value="25" /></label>
-      <label>Base Tent <input id="cfgTent" type="number" step="1" value="0" /></label>
-      <label>Tent % <input id="cfgTentPct" type="number" step="5" value="0" /></label>
-    </div>
-    <div class="row" style="margin-bottom:8px">
-      <label>ATK <input id="cfgAtk" type="number" value="194" /></label>
-      <label>DEF <input id="cfgDef" type="number" value="108" /></label>
-      <label>Horizon
-        <select id="cfgHorizon">
-          <option value="1">1 Turn</option><option value="2">2 Turns</option><option value="3">3 Turns</option>
-          <option value="4">4 Turns</option><option value="5">5 Turns</option><option value="6" selected>6 Turns</option>
-        </select>
-      </label>
-      <label>Objective
-        <select id="cfgMode">
-          <option value="dmg">Max DMG</option><option value="hits">Max Hits</option><option value="balanced">Balanced</option>
-        </select>
-      </label>
-    </div>
-    <div class="row" style="margin-bottom:10px">
-      <label style="flex-direction:row;align-items:center;gap:5px"><input id="cfgE2" type="checkbox" style="width:auto" checked /> E2</label>
-      <label style="flex-direction:row;align-items:center;gap:5px"><input id="cfgMirror" type="checkbox" style="width:auto" /> Mirror (65)</label>
-      <label>Think (ms) <input id="cfgMs" type="number" min="100" step="500" value="2500" /></label>
-    </div>
-    <button class="btn-primary" style="width:100%" onclick="startNewCombat()">Start New Combat</button>
-    <div id="cfgDirtyBadge" class="badge warn cfg-dirty" style="display:none">Unapplied changes: Start New Combat to use them</div>
-
-    <div class="row" style="justify-content:space-between;margin-top:14px">
-      <h3 style="margin:0">Draw Pile (<span id="drawCount">45</span>) | Disc (<span id="discCount">0</span>)</h3>
-      <span id="reshuffleBadge" class="badge warn" style="display:none">Reshuffle Next!</span>
-    </div>
-    <div class="set-bar"><div id="barA" class="set-bar-A"></div><div id="barS" class="set-bar-S"></div><div id="barP" class="set-bar-P"></div></div>
-    <div id="setLegend" class="set-legend"></div>
-    <div id="brilPills" class="bril-pills"></div>
-    <div id="deckGrid" class="tracker-grid"></div>
-
-    <h3 style="margin-top:14px">Combat Log</h3>
-    <div id="combatLog" class="log"></div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="justify-content:space-between;margin-bottom:8px">
-      <span id="phaseBadge" class="badge">...</span>
-      <div class="row">
-        <button onclick="undoAction()" id="undoBtn"><span data-icon="undo">↩</span> Undo</button>
-        <button onclick="exportSave()"><span data-icon="save">💾</span> Save JSON</button>
-        <button onclick="document.getElementById('loadFile').click()"><span data-icon="load">📂</span> Load JSON</button>
-        <input type="file" id="loadFile" style="display:none" onchange="importSave(this.files[0])" />
-      </div>
-    </div>
-    <div id="cfgPill" class="cfg-pill"></div>
-    <div class="stat-bar">
-      <div class="stat-box"><div class="k"><span data-icon="stat_turn">⏳</span> Turn</div><div class="v" id="stTurn">1 / 6</div></div>
-      <div class="stat-box"><div class="k"><span data-icon="stat_em">💠</span> Etched Memory</div><div class="v" id="stEm">25 / 50</div></div>
-      <div class="stat-box"><div class="k"><span data-icon="stat_e2">⚡</span> E2 Status</div><div class="v" id="stE2">0 / 2</div></div>
-      <div class="stat-box"><div class="k"><span data-icon="stat_dmg">⚔</span> Total DMG / Hits</div><div class="v" id="stTot">0 / 0</div></div>
-    </div>
-    <div class="row" style="margin-bottom:10px;font-size:12px;color:var(--muted)">
-      <span><span data-icon="stat_buff">📈</span> Stars Surge Buff: <strong id="stBuff" style="color:var(--text)">+0%</strong></span>
-      <span><span data-icon="stat_tentacle">🐙</span> Scaled Tentacle: <strong id="stTent" style="color:var(--text)">0</strong></span>
-      <span><span data-icon="stat_forbidden">☄</span> 15-Hit Pursuits: <strong id="stForb" style="color:var(--gold)">0</strong></span>
-    </div>
-
-    <h3>Orbit (1x / 2x / 3x)</h3>
-    <div class="orbit-slots" id="orbitBox"></div>
-
-    <div id="readyPanel" style="display:none">
-      <h3>Hand Asterisms (Click to Play)</h3>
-      <div class="row" id="handAstBox" style="margin-bottom:12px"></div>
-      <h3>Hand Runes (Click to Play)</h3>
-      <div class="row" id="handRuneBox" style="margin-bottom:12px"></div>
-    </div>
-
-    <div id="inputPanel" style="display:none">
-      <h3 id="inputTitle">Select Cards</h3>
-      <div id="alterContainer" style="display:none"></div>
-      <div id="cardPickerSection">
-        <div style="font-size:12px;color:var(--muted)">Selected Asterisms (<span id="astNeed">0</span>):</div>
-        <div class="tray" id="astTray"></div>
-        <div id="astHint" class="picker-hint"></div>
-        <div class="picker-grid" id="astButtons"></div>
-      </div>
-      <div id="runePickerSection">
-        <div style="font-size:12px;color:var(--muted)">Selected Runes (<span id="runeNeed">0</span>):</div>
-        <div class="tray" id="runeTray"></div>
-        <div id="runeHint" class="picker-hint"></div>
-        <div class="rune-grid" id="runeButtons"></div>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <input id="quickText" placeholder="Or type e.g. A1 S2 P3 A4 | HE GL" style="flex:1;width:auto" />
-        <button class="btn-primary" onclick="submitPending()">Confirm</button>
-        <button onclick="clearPending()">Clear</button>
-      </div>
-      <div id="heraldRankBox" style="margin-top:10px"></div>
-    </div>
-
-    <div id="finishedPanel" style="display:none">
-      <h3>Combat Horizon Complete</h3>
-      <p id="finalSummary"></p>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="justify-content:space-between;margin-bottom:8px">
-      <div class="row">
-        <h3 style="margin:0">Advisor Ranking</h3>
-        <label style="flex-direction:row;align-items:center;gap:4px;font-size:11px"><input id="autoAnalyze" type="checkbox" style="width:auto" checked /> Auto</label>
-      </div>
-      <div class="row">
-        <button class="btn-primary" id="analyzeBtn" onclick="startAnalyze(false)"><span data-icon="analyze">🧠</span> Analyze</button>
-        <button onclick="startAnalyze(true)">Think +Deep</button>
-        <button class="btn-danger" id="cancelBtn" onclick="cancelSearch()" style="display:none"><span data-icon="stop">⏹</span> Stop</button>
-      </div>
-    </div>
-    <div id="analysisMeta" style="font-size:12px;color:var(--muted);margin-bottom:8px">Ready.</div>
-    <table>
-      <thead><tr><th>#</th><th>Move</th><th>Horizon DMG</th><th>T-DMG</th><th>T-Hits</th><th>P(15)</th><th>End EM</th><th></th></tr></thead>
-      <tbody id="rankBody"></tbody>
-    </table>
-  </div>
+  <!-- Preact view (js/views/live.js): its three cards become the grid cells -->
+  <div id="liveRoot" style="display:contents"></div>
 </section>
 
   <!-- WORKSPACE 2: OFFLINE TRAINING STUDIO & MISSION CONTROL -->
@@ -956,11 +829,12 @@
 
 <script src="/static/js/ui.js"></script>
 <script src="/static/js/api.js"></script>
-<script src="/static/js/live.js"></script>
+<script src="/static/js/presets.js"></script>
 <script src="/static/js/train.js"></script>
 <script src="/static/js/analyzer.js"></script>
 <script src="/static/js/changelog.js"></script>
 <script src="/static/js/db.js"></script>
 <script src="/static/js/assets.js"></script>
+<script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

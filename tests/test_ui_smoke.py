@@ -70,13 +70,19 @@ def post(app, path, body=None):
 
 
 def wait_until(page, js_expression, timeout=8.0):
-    """Poll a JS expression through page.evaluate (page.wait_for_function needs eval, which the page's CSP forbids)."""
+    """Poll a JS expression through page.evaluate (page.wait_for_function needs eval, which the page's CSP forbids).
+
+    An expression that throws (an element the view has not rendered yet) counts as "not true yet"."""
     deadline = time.time() + timeout
+    last_error = None
     while time.time() < deadline:
-        if page.evaluate(js_expression):
-            return
+        try:
+            if page.evaluate(js_expression):
+                return
+        except sync_api.Error as exc:
+            last_error = exc
         page.wait_for_timeout(50)
-    raise AssertionError(f"timed out waiting for: {js_expression}")
+    raise AssertionError(f"timed out waiting for: {js_expression}" + (f" (last error: {last_error})" if last_error else ""))
 
 
 def open_live(page, app):
@@ -347,3 +353,132 @@ def test_roadmap_tether_goes_to_the_card_not_to_the_canvas_edge(page, app):
         return m;
     }""")
     assert top_alpha == 0
+
+
+# ---------------------------------------------------------------- UI-BL (best line card, ENG-PV, ARCH-1)
+def line_position(app):
+    """The position of test_solver_discovers_orbit_split_with_e2: the best line is A3 A3 GL (3 EM, E2) A3 = 15 hits."""
+    sess = app["session"]
+    sess.new_combat(initial_em=3, has_e2=True, mode="hits", horizon_turns=1)
+    sess.submit_turn_draw(["A2", "A3", "A3", "S5"], "GL", "DI")
+    return sess
+
+
+def test_best_line_card_shows_the_line_its_numbers_and_the_math(page, app):
+    line_position(app).analyze_current(time_limit_ms=2000)
+    open_live(page, app)
+    page.wait_for_selector("#bestLine .step-chip")
+    assert page.locator("#bestLine .step-chip b").all_inner_texts() == ["A3", "A3", "GL", "A3"]
+    assert "15 hits" in page.inner_text("#bestLine .step-end")
+    assert page.locator("#bestLine .step-end.forbidden").count() == 1
+    assert "exact" in page.inner_text("#bestLine .badge.live")
+    assert "100.0%" in page.inner_text("#bestLine")                       # P(15 hits)
+
+    assert page.locator("#bestLine .math-box").count() == 0
+    page.click("#showMathBtn")
+    math = page.inner_text("#bestLine .math-box")
+    assert "Hits: 3 base + 6 (same Brilliance) + 6 (same Asterism)" in math and "15 hits" in math
+    assert "E2 discount applied" in math                                   # the Gleam step
+    page.click("#showMathBtn")
+    assert page.locator("#bestLine .math-box").count() == 0
+    assert page.errors == []
+
+
+def test_hand_cards_carry_the_engine_ranking(page, app):
+    line_position(app).analyze_current(time_limit_ms=2000)
+    open_live(page, app)
+    page.wait_for_selector("#bestLine")
+    assert page.locator('#handAstBox button[data-action="PLAY A3"] .mark-best').count() == 2      # ★ on both copies of A3
+    assert page.locator("#handAstBox .mark-best").count() == 2                                     # and nowhere else
+    assert page.locator("#handAstBox .mark:not(.mark-best)").count() >= 1                          # #2 / #3 badges
+
+
+def test_apply_line_plays_the_whole_turn(page, app):
+    line_position(app).analyze_current(time_limit_ms=2000)
+    open_live(page, app)
+    page.wait_for_selector("#applyLineBtn:not([disabled])")
+    page.click("#applyLineBtn")
+    wait_until(page, "document.getElementById('finalSummary') !== null")
+    assert "15-Hit Forbidden Pursuits: 1" in page.inner_text("#finalSummary")
+    events = [e["event"] for e in app["session"].snapshot_dict()["turn_log"]]
+    assert events == ["PLAY A3", "PLAY A3", "RUNE GL", "PLAY A3"]
+    assert page.errors == []
+
+
+def test_alternative_lines_can_be_inspected_and_played(page, app):
+    line_position(app).analyze_current(time_limit_ms=2000)
+    open_live(page, app)
+    page.wait_for_selector("#altLines .alt-row")
+    row = page.locator("#altLines .alt-row").first
+    assert row.locator(".alt-rank").inner_text() == "2" or row.locator(".alt-rank").inner_text() == "1"   # a tie shares rank 1
+    assert "%" in row.locator(".alt-delta").inner_text()
+    row.get_by_text("Details").click()
+    assert page.locator("#altLines .alt-detail .bl-stat").count() >= 4
+    action = row.locator("button[data-action]").get_attribute("data-action")
+    row.locator("button[data-action]").click()
+    wait_until(page, "document.querySelectorAll('#orbitBox .slot[class*=filled]').length === 1")
+    assert app["session"].snapshot_dict()["turn_log"][-1]["event"] == action
+    assert page.errors == []
+
+
+def test_two_cards_in_the_orbit_preview_the_third(page, app):
+    app["session"].new_combat(initial_em=25, has_e2=True)
+    app["session"].submit_turn_draw(["A1", "A1", "A1", "S2"], "GL", "DI")
+    app["session"].play_action("PLAY A1")
+    app["session"].play_action("PLAY A1")
+    open_live(page, app)
+    page.wait_for_selector('#handAstBox button[data-action="PLAY A1"] .cand')
+    a1 = page.locator('#handAstBox button[data-action="PLAY A1"] .cand')
+    assert a1.inner_text().startswith("15 hits") and "forbidden" in a1.get_attribute("class")
+    assert page.locator('#handAstBox button[data-action="PLAY S2"] .cand').inner_text().startswith("3 hits")
+
+
+def test_analyze_button_end_to_end_shows_the_line(page, app):
+    line_position(app)
+    open_live(page, app)
+    wait_until(page, "!document.getElementById('analyzeBtn').disabled")
+    page.click("#analyzeBtn")
+    wait_until(page, "document.querySelectorAll('#bestLine .step-chip').length >= 4", timeout=15.0)
+    assert page.locator("#bestLine .step-chip b").all_inner_texts() == ["A3", "A3", "GL", "A3"]
+    assert page.errors == []
+
+
+# ---------------------------------------------------------------- loadouts (hub pills, dropdown, Save)
+def test_clicking_a_hub_loadout_starts_a_combat_with_it(page, app):
+    post(app, "/api/presets/save", {"name": "Hub pick", "initial_em": 60, "has_mirror": True, "has_e2": False, "atk": 200,
+                                    "def_stat": 110, "mode": "dmg", "horizon_turns": 3, "base_tentacle_dmg": 5,
+                                    "tentacle_dmg_bonus_pct": 0.1})
+    page.goto(app["url"] + "/")
+    page.wait_for_selector(".hub-pill")
+    page.locator(".hub-pill", has_text="Hub pick").click()
+    wait_until(page, "document.getElementById('cfgPill') !== null && document.getElementById('cfgPill').textContent.includes('EM 60')")
+    cfg = app["session"].snapshot_dict()["cfg"]
+    assert (cfg["initial_etched_memory"], cfg["has_e2"], cfg["has_mirror"], cfg["atk"], cfg["def_stat"]) == (60, False, True, 200, 110)
+    assert app["session"].snapshot_dict()["horizon_turns"] == 3
+    assert page.errors == []
+
+
+def test_choosing_a_loadout_fills_the_form_without_starting_a_combat(page, app):
+    open_live(page, app)
+    wait_until(page, "document.querySelectorAll('#presetSelect option').length > 2")
+    page.select_option("#presetSelect", value="1")                     # 'Mirror 65 + Tentacle Team (E2)'
+    assert page.input_value("#cfgEm") == "60" and page.input_value("#cfgTent") == "100" and page.input_value("#cfgTentPct") == "50"
+    assert page.is_checked("#cfgMirror") and page.is_visible("#cfgDirtyBadge")
+    assert app["session"].snapshot_dict()["cfg"]["initial_etched_memory"] == 25          # nothing started yet
+    page.click("#startCombatBtn")
+    wait_until(page, "document.getElementById('cfgPill').textContent.includes('EM 60')")
+    assert not page.is_visible("#cfgDirtyBadge")
+
+
+def test_saving_a_loadout_from_the_live_view(page, app):
+    open_live(page, app)
+    wait_until(page, "document.getElementById('savePresetBtn') !== null")
+    page.fill("#cfgEm", "33")
+    page.click("#savePresetBtn")
+    page.wait_for_selector(".app-modal .modal-input")
+    page.fill(".app-modal .modal-input", "My 33 EM loadout")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".toast-ok")
+    assert any(p["name"] == "My 33 EM loadout" and p["initial_em"] == 33 for p in app["presets"].list_presets())
+    wait_until(page, "[...document.querySelectorAll('#presetSelect option')].some(o => o.textContent === 'My 33 EM loadout')")
+    assert page.errors == []

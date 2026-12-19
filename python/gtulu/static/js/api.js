@@ -110,6 +110,7 @@ async function initIcons() {
     customIcons = info.icons || {};
     customIconsDir = info.dir || 'assets/icons';
     applyStaticIcons();
+    if (window.liveView) window.liveView.rerender();       // the Preact components draw icons too
   } catch (e) {}
 }
 
@@ -239,7 +240,7 @@ function switchView(v) {
   }
 
   if (v === 'hub') loadHubSummary();
-  if (v === 'live') { loadPresets(); refresh(false); }
+  if (window.liveView) { if (v === 'live') window.liveView.activate(); else window.liveView.deactivate(); }
   if (v === 'train') { initDeadlineInput(); pollTrainingStatus(); }
   if (v === 'ana') loadAnalytics();
   if (v === 'db') loadDbInventory();
@@ -446,7 +447,7 @@ async function renderChangelogPage() {
 
 async function reloadModel() {
   const res = await api('/api/reload_model', {});
-  if (currentView === 'live') await refresh(false);
+  if (currentView === 'live' && window.liveView) await window.liveView.refresh();
   else if (currentView === 'hub') await loadHubSummary();
   toast(res.model_loaded ? 'Reloaded value_model.bin.' : 'No value_model.bin found yet - run the offline trainer first.',
         res.model_loaded ? 'ok' : 'info');

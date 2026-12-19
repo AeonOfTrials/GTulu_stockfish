@@ -117,8 +117,9 @@ function showModal({ title, message = '', confirmText = 'OK', cancelText = 'Canc
   });
 }
 
-const confirmModal = opts => showModal(opts);
-const promptModal = opts => showModal({ ...opts, input: { value: opts.value, placeholder: opts.placeholder, label: opts.label } });
+// Function declarations, not consts: the Preact modules reach these through window.
+function confirmModal(opts) { return showModal(opts); }
+function promptModal(opts) { return showModal({ ...opts, input: { value: opts.value, placeholder: opts.placeholder, label: opts.label } }); }
 
 // Anything that slips through (a failed fetch nobody caught, a script error) is shown instead of vanishing.
 window.addEventListener('unhandledrejection', ev => {
