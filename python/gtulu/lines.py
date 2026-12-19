@@ -76,9 +76,18 @@ def ranked_to_dicts(res: g.SearchResult, tie_eps: float = TIE_EPS) -> list[dict]
             "exact": bool(ae.exact),
             "pv": [step_to_dict(st) for st in ae.pv],
         })
+    return complete_rows(rows, tie_eps)
+
+
+def complete_rows(rows: list[dict], tie_eps: float = TIE_EPS) -> list[dict]:
+    """Give every row what the UI expects: exact / pv (absent in rows cached before lines existed), rank, tie, deltas.
+
+    `rows` must be ordered best first. Idempotent, so it is applied to fresh results and to cache hits alike."""
     if rows:
         best = rows[0]
         for i, r in enumerate(rows):
+            r.setdefault("exact", False)
+            r.setdefault("pv", [])
             # The lines are ranked by the objective's score, so that is what the delta measures (damage for Max DMG,
             # hits for Max hits); the plain damage difference travels along for tooltips.
             r["delta"] = r["score"] - best["score"]

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import gtulu as g
 from gtulu.fsutil import atomic_write_text
-from gtulu.lines import ranked_to_dicts
+from gtulu.lines import complete_rows, ranked_to_dicts
 
 ENGINE_VERSION = 2
 
@@ -259,7 +259,7 @@ class KnowledgeCache:
             "source": "offline_cache",
             "completed_pass": row[0],
             "nodes_visited": row[1],
-            "ranked": json.loads(row[2]),
+            "ranked": complete_rows(json.loads(row[2])),      # rows cached before lines existed lack rank / delta / pv
             "stale": int(row[3]) < ENGINE_VERSION,
         }
 

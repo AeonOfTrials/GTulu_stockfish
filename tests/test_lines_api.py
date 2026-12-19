@@ -1,10 +1,11 @@
 """ENG-PV on the Python side: rows carry their lines, ties and deltas; lines can be applied; previews for the 3rd card."""
+import json
 import time
 
 import pytest
 
 import gtulu as g
-from gtulu.config import KnowledgeCache, make_objective
+from gtulu.config import KnowledgeCache, config_signature, make_objective
 from gtulu.session import CombatSession
 
 
@@ -101,3 +102,29 @@ def test_deltas_follow_the_objective_score_not_the_damage(tmp_path):
         assert r["delta_dmg"] == pytest.approx(r["total_dmg"] - best["total_dmg"])
         assert r["delta"] <= 1e-9                                    # never "better than the best"
     assert -22.0 < rows[1]["delta_pct"] < -18.0                      # 12 hits instead of 15, whatever the damage says
+
+
+def test_cache_rows_written_before_lines_existed_are_completed_on_lookup(tmp_path):
+    """Rows cached by v0.2.5 and earlier (e.g. an overnight opening book) have neither lines nor ranks / deltas;
+    the UI must still get complete rows."""
+    cache = KnowledgeCache(tmp_path / "old.db")
+    cfg = g.Config()
+    s = g.create_initial_state(cfg)
+    obj = make_objective("dmg")
+    base = {"turn_dmg": 50.0, "turn_hits": 6.0, "total_hits": 30.0, "prob_15_hits": 0.0, "prob_12plus_hits": 0.0,
+            "end_em": 1.0, "shield": 0.0, "atk_red": 0.0}
+    old_rows = [dict(base, action="PLAY A1", score=100.0, total_dmg=100.0),
+                dict(base, action="PLAY S2", score=80.0, total_dmg=80.0),
+                dict(base, action="PLAY P3", score=99.95, total_dmg=99.95)]
+    old_rows.sort(key=lambda r: -r["score"])
+    with cache._connect() as con:
+        con.execute("INSERT INTO cache (zobrist_hex, cfg_sig, turn, completed_pass, nodes_visited, ranked_json, engine_version)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (f"{s.zobrist_hash():016x}", config_signature(cfg, obj), 1, 2, 500, json.dumps(old_rows), 2))
+    rows = cache.lookup(s, cfg, obj)["ranked"]
+    assert [r["action"] for r in rows] == ["PLAY A1", "PLAY P3", "PLAY S2"]
+    assert [r["rank"] for r in rows] == [1, 1, 3]                       # P3 is within 0.1 % of the best: a tie
+    assert [r["tie"] for r in rows] == [False, True, False]
+    assert rows[2]["delta"] == pytest.approx(-20.0) and rows[2]["delta_pct"] == pytest.approx(-20.0)
+    assert rows[2]["delta_dmg"] == pytest.approx(-20.0)
+    assert all(r["pv"] == [] and r["exact"] is False for r in rows)
