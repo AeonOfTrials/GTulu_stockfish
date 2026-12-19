@@ -1,8 +1,26 @@
 from __future__ import annotations
 
-APP_VERSION = "0.2.5"
+APP_VERSION = "0.3.0"
 
 CHANGELOG: list[dict] = [
+    {
+        "version": '0.3.0',
+        "date": '2026-12-19',
+        "title": 'Best line, principal variations & a Preact Live view',
+        "highlights": [
+            {
+                "text": '**Added:** **Best line** in the Live Advisor: the recommended sequence (`A3 → A3 → GL (3 EM, E2) → A3 ⟳ 15 hits`) with expected damage, hits, `P(15)`, `P(12+)`, Etched Memory after the turn and the buff / Tentacle it leaves behind',
+                "sub": [
+                    '*Show math* explains every step: Orbit triggers, hit-count derivation (`3` + Brilliance + Set), per-hit multiplier, effective ATK, E2 discount and Aftershock',
+                    '*Apply line* plays the steps until the game needs input (each step is its own undo entry); other lines show their difference to the best one, ties share a rank',
+                    '★ / `#2` / `#3` markers on the hand and a hits / damage preview of every possible third Orbit card',
+                ],
+            },
+            '**Added:** Engine: principal variations (`extract_pv`, stops at the first random outcome) and per-step breakdowns (`play_asterism_explained`) from the C++ search; lines are cached, and rows cached by earlier versions are completed on lookup',
+            '**Improved:** The Live Advisor is rewritten on **Preact + htm** (vendored, offline, no build step): one store, typed API wrappers, components and an ES-module graph that the tests check',
+            '**Added:** `29` tests (`106` total), among them `9` new browser tests and a check that every served script and module import resolves',
+        ],
+    },
     {
         "version": '0.2.5',
         "date": '2026-12-10',

@@ -309,7 +309,7 @@ PYBIND11_MODULE(gtulu_cpp, m) {
 
     m.def("engine_build_info", []() {
         py::dict d;
-        d["version"] = "0.2.5";
+        d["version"] = "0.3.0";
         d["compile_date"] = __DATE__;
         d["compile_time"] = __TIME__;
         return d;
